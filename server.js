@@ -3151,6 +3151,11 @@ async function pollLoop(tracker) {
         if (tracker.authErrorStreak >= EVENTS_AUTH_ERROR_DEATH_THRESHOLD) {
           tracker.lastError = 'Token o username inválido (HTTP ' + resp.status + ')';
           tracker.running = false;
+          // Sin tracker no hay forma de saber si sigue transmitiendo. Antes el
+          // estado "en linea" sembrado al reiniciar quedaba pegado y la UI
+          // mostraba "EN LÍNEA — 64H" (conni_f00x, jax_f00x, 2026-12-02).
+          tracker.online = false;
+          tracker.onlineSince = null;
           // Esto mata el tracker para siempre (no se reintenta solo, ni con un
           // reconectar que reuse el mismo token guardado) y antes no quedaba
           // ningun rastro en cb_api_errors -- solo el push/email de
@@ -3213,11 +3218,17 @@ async function pollLoop(tracker) {
       if (ev.method === 'tip' && ev.object && ev.object.tip) {
         if (!(await sbInsertTip(username, ev.object.tip.tokens || 0, ev.id))) { writeFailed = true; break; }
       } else if (ev.method === 'broadcastStart') {
+        // Solo la transicion offline -> online se guarda. Chaturbate manda
+        // broadcastStart repetidos mientras la modelo sigue transmitiendo
+        // (madison_f00x: ~200 al dia, casi sin stops); cada uno era un INSERT
+        // sin valor. El calculo de horas ya ignora un start repetido.
         const wasOffline = !tracker.online;
-        tracker.online = true;
-        tracker.onlineSince = Date.now();
-        if (!(await sbInsertBroadcastEvent(username, 'start', ev.id))) { writeFailed = true; break; }
-        if (wasOffline) sendOnlineNotifications(username).catch(() => {});
+        if (wasOffline) {
+          tracker.online = true;
+          tracker.onlineSince = Date.now();
+          if (!(await sbInsertBroadcastEvent(username, 'start', ev.id))) { writeFailed = true; break; }
+          sendOnlineNotifications(username).catch(() => {});
+        }
       } else if (ev.method === 'broadcastStop') {
         tracker.online = false;
         tracker.onlineSince = null;
