@@ -1902,6 +1902,11 @@ async function notifyAttendanceValidated(username, officialMs, lateMinutes, work
     msg = username + ' entró a las ' + hora + '.';
   } else if (lateMinutes > 0) {
     msg = username + ' llegó a las ' + hora + ' — ' + lateMinutes + ' min de retraso.';
+  } else if (lateMinutes <= -60) {
+    // Llegada muy antes de su turno y sin extra/recuperación reclamada: no
+    // se cuentan minutos (no tiene sentido decir "1000 min antes"). Sigue
+    // registrada con su hora real en la hoja.
+    msg = username + ' entró fuera de su turno: ' + hora + '.';
   } else if (lateMinutes < 0) {
     msg = username + ' llegó temprano: ' + hora + ' (' + Math.abs(lateMinutes) + ' min antes).';
   } else {
