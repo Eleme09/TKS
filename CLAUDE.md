@@ -351,6 +351,8 @@ repo file and the DB row are meant to stay in sync, not one abandoned.
 - Ventana de sondeo post-corte de Chaturbate: 04:18–04:36 UTC, cada 60 s. No subir la frecuencia.
 - Desprendible del estudio: 0,05 USD por token, solo admin y CEO. El de la modelo sigue en 0,023.
 - Todo total de una tabla `cb_*` que venga de más de una modelo debe paginarse con `sbFetchAllRows` (límite de 1.000 filas de PostgREST).
+- **Bache de arranque del saldo (Chaturbate):** los ticks de `cb_balance_ticks` empiezan cuando se activa el token de Stats API de la modelo. Lo que se ganó antes de ese primer tick no está en la base de ticks ni en tips. Si una modelo se activa a mitad de quincena, esa quincena necesita una fila en `cb_chaturbate_period_base` (`period_start`/`period_end` del periodo, `covers_until` = inicio de la quincena 04:30 UTC, `base_tokens` = el total oficial del panel "Period Earnings" para ese periodo, `source = 'manual-correction'`). Sin eso el total sale corto (ej. tarde nov 2026: 80–95 tokens por modelo). Al activar un token nuevo, registrar la base del periodo en curso en ese mismo momento.
+- Al corregir una base, filtrar siempre por `username` **y** `period_start` (o por `id`). Un `UPDATE` solo por `username` cambia todas sus quincenas.
 
 **Automatización y consumo de Supabase:**
 - Nunca scriptear login en Chaturbate ni Stripchat. Solo APIs con token.
