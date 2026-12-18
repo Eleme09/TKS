@@ -12,11 +12,11 @@ function sanitizeUsername(raw) {
 
 // scrypt nativo de Node (sin dependencia externa). Formato: "salt_hex:hash_hex".
 // Se usa tanto para la contraseña del dueño como para el PIN de cada persona.
-function hashSecret(secret) {
+function hashSecret(secret, saltPrefix = '') {
   if (typeof secret !== 'string' || secret.length < 1) {
     throw new Error('secreto vacío');
   }
-  const salt = crypto.randomBytes(16).toString('hex');
+  const salt = saltPrefix + crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(secret, salt, 64).toString('hex');
   return `${salt}:${hash}`;
 }

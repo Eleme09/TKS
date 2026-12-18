@@ -173,7 +173,8 @@
   }
   #loginCard { max-width: 420px; margin-left: 0; }
   #addModelCard { max-width: 480px; }
-  #adminAccountsCard { max-width: 560px; }
+  #adminAccountsCard, #tiendaPasswordCard { max-width: 560px; }
+  #tiendaPasswordCard[hidden] { display: none; }
   #tab-desprendibles .card { max-width: 760px; }
   .field-row-narrow { max-width: 620px; }
   label { display: block; font-size: 11px; color: var(--muted); margin: 16px 0 7px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 700; }
@@ -1279,6 +1280,22 @@
         <div class="row" style="margin-top:10px;"><button id="btnSaveDisplayName" class="btn-primary" style="flex:1;">Guardar</button></div>
         <div id="displayNameError" class="errbox"></div>
       </div>
+      <div class="card" id="tiendaPasswordCard" hidden>
+        <h3 class="card-title">Contraseña de administrador de Tienda</h3>
+        <div class="meta-small" style="margin-bottom:12px;">Restablece la clave de una cuenta administradora de Tienda aunque no recuerdes la anterior. Confirma con tu propia contraseña de TKS. Esto cierra las sesiones de la cuenta elegida en Tienda y no cambia tu clave de TKS ni los PIN.</div>
+        <form id="tiendaPasswordForm" method="post">
+          <label for="tiendaAdminUsername">Usuario de Tienda</label>
+          <input id="tiendaAdminUsername" autocomplete="username" required maxlength="128">
+          <label for="tiendaActorPassword">Tu contraseña actual de TKS</label>
+          <input id="tiendaActorPassword" type="password" autocomplete="current-password" required maxlength="256">
+          <label for="tiendaAdminNewPassword">Nueva contraseña de Tienda</label>
+          <input id="tiendaAdminNewPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="256">
+          <label for="tiendaAdminConfirmPassword">Confirma la nueva contraseña</label>
+          <input id="tiendaAdminConfirmPassword" type="password" autocomplete="new-password" required minlength="8" maxlength="256">
+          <div class="row" style="margin-top:10px;"><button type="submit" id="btnTiendaPassword" class="btn-primary" style="flex:1;">Cambiar contraseña de Tienda</button></div>
+          <div id="tiendaPasswordStatus" class="meta-small" role="status" style="margin-top:8px;"></div>
+        </form>
+      </div>
       <input id="accSearch" class="acc-search" placeholder="Buscar cuenta…" autocomplete="off" style="width:100%;">
       <div class="card" id="adminAccountsCard">
         <h3 class="card-title">Cuentas administrativas</h3>
@@ -2056,6 +2073,41 @@
       uiToast('Listo — la contraseña de ' + username + ' ya quedó actualizada.');
     }
   }
+
+  const tiendaPasswordForm = document.getElementById('tiendaPasswordForm');
+  tiendaPasswordForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const button = document.getElementById('btnTiendaPassword');
+    if (button.disabled) return;
+    const status = document.getElementById('tiendaPasswordStatus');
+    const username = document.getElementById('tiendaAdminUsername').value.trim();
+    const adminPassword = document.getElementById('tiendaActorPassword').value;
+    const newPassword = document.getElementById('tiendaAdminNewPassword').value;
+    const confirmPassword = document.getElementById('tiendaAdminConfirmPassword').value;
+    if (newPassword !== confirmPassword || newPassword === adminPassword) {
+      status.textContent = 'La clave nueva debe coincidir con la confirmación y ser distinta de tu contraseña de TKS.';
+      return;
+    }
+    button.disabled = true;
+    status.textContent = 'Guardando…';
+    try {
+      const response = await fetch('/api/me/tienda/change-password', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, adminPassword, newPassword, confirmPassword }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.ok) {
+        status.textContent = data.error || 'No se pudo cambiar la contraseña.';
+        return;
+      }
+      tiendaPasswordForm.reset();
+      status.textContent = 'Contraseña cambiada. Ya puedes entrar a Tienda con la nueva.';
+    } catch {
+      status.textContent = 'No se pudo confirmar el cambio. Revisa tu conexión.';
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   el.btnSaveDisplayName.addEventListener('click', async function () {
     el.displayNameError.style.display = 'none';
@@ -3785,6 +3837,7 @@
     attendance_owes_message_clear: 'quitó el mensaje personalizado de seguridad social de',
     reset_model_password: 'reseteó la contraseña de',
     reset_admin_password: 'reseteó la contraseña de la cuenta',
+    change_tienda_admin_password: 'cambió la contraseña de Tienda de',
     create_account: 'creó la cuenta',
     delete_account: 'eliminó la cuenta',
     logout_everywhere: 'cerró todas sus sesiones',
@@ -4341,6 +4394,9 @@
     if (!isAdmin) { el.addModelCard.style.display = 'none'; el.btnShowForm.style.display = 'none'; }
     el.displayNameCard.style.display = isAdmin ? 'block' : 'none';
     el.adminAccountsCard.style.display = isAdmin ? 'block' : 'none';
+    document.getElementById('tiendaPasswordCard').hidden = !isAdmin || !!session.impersonating;
+    tiendaPasswordForm.reset();
+    document.getElementById('tiendaPasswordStatus').textContent = '';
     el.auditLogCard.style.display = isAdmin ? 'block' : 'none';
     el.remoteCard.style.display = isAdmin ? 'block' : 'none';
     el.systemHealthCard.style.display = isAdmin ? 'block' : 'none';
