@@ -9,6 +9,7 @@ const multer = require('multer');
 const { createClient } = require('@supabase/supabase-js');
 
 const lib = require('./lib');
+const { makeAdminPasswordChange } = require('./admin-password');
 
 // La tienda corre DENTRO del servicio de TKS (se atiende por el host TIENDA_HOST,
 // ver server.js de la raíz). Sus variables llevan prefijo TIENDA_ porque TKS ya
@@ -280,6 +281,21 @@ async function sbCreateAdmin(username, passwordHash, displayName) {
   return data;
 }
 
+const changeAdminPassword = makeAdminPasswordChange({
+  findAdmin: sbFindAdminByUsername,
+  async replaceHash(admin, passwordHash) {
+    const { data, error } = await supabase
+      .from('tf_admins')
+      .update({ password_hash: passwordHash })
+      .eq('id', admin.id)
+      .eq('password_hash', admin.password_hash)
+      .select('id')
+      .maybeSingle();
+    if (error) throw new Error('Error al actualizar la contraseña de Tienda');
+    return Boolean(data);
+  },
+});
+
 // ── App ─────────────────────────────────────────────────────────────────
 
 const app = express();
@@ -335,14 +351,20 @@ function readAdminCookie(req) {
   try {
     const data = JSON.parse(Buffer.from(b64, 'base64url').toString());
     if (!data.u || !data.exp || data.exp < Date.now()) return null;
-    return data.u;
+    if (typeof data.v !== 'string') return null;
+    return data;
   } catch (e) {
     return null;
   }
 }
 
-function setAdminCookie(req, res, username) {
-  const b64 = Buffer.from(JSON.stringify({ u: username, exp: Date.now() + ADMIN_SESSION_MS })).toString('base64url');
+function adminCredentialVersion(passwordHash) {
+  return adminSign('tf-admin-password:' + passwordHash);
+}
+
+function setAdminCookie(req, res, admin) {
+  const username = admin.username;
+  const b64 = Buffer.from(JSON.stringify({ u: username, v: adminCredentialVersion(admin.password_hash), exp: Date.now() + ADMIN_SESSION_MS })).toString('base64url');
   res.append(
     'Set-Cookie',
     `${ADMIN_COOKIE}=${b64}.${adminSign(b64)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ADMIN_SESSION_MS / 1000)}${req.secure ? '; Secure' : ''}`
@@ -356,8 +378,8 @@ function clearAdminCookie(req, res) {
 }
 
 app.use((req, res, next) => {
-  const u = readAdminCookie(req);
-  req.session = u ? { adminUsername: u } : {};
+  req.adminCookie = readAdminCookie(req);
+  req.session = {};
   next();
 });
 app.use(
@@ -366,8 +388,20 @@ app.use(
   })
 );
 
-function requireAdmin(req, res, next) {
-  if (!req.session.adminUsername) return res.status(401).json({ error: 'No autenticado' });
+async function loadStoreAdmin(req) {
+  const token = req.adminCookie;
+  if (!token) return null;
+  const admin = await sbFindAdminByUsername(token.u);
+  return admin && token.v === adminCredentialVersion(admin.password_hash) ? admin : null;
+}
+
+async function requireAdmin(req, res, next) {
+  const admin = await loadStoreAdmin(req);
+  if (!admin) {
+    clearAdminCookie(req, res);
+    return res.status(401).json({ error: 'No autenticado' });
+  }
+  req.session.adminUsername = admin.username;
   next();
 }
 
@@ -612,8 +646,8 @@ app.post(
     if (!username || password.length < 8) {
       return res.status(400).json({ error: 'Usuario inválido o contraseña muy corta (mínimo 8 caracteres).' });
     }
-    await sbCreateAdmin(username, lib.hashSecret(password), req.body.display_name || null);
-    setAdminCookie(req, res, username);
+    const admin = await sbCreateAdmin(username, lib.hashSecret(password), req.body.display_name || null);
+    setAdminCookie(req, res, admin);
     res.json({ ok: true, username });
   })
 );
@@ -628,7 +662,7 @@ app.post(
     if (!admin || !lib.verifySecret(password, admin.password_hash)) {
       return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
     }
-    setAdminCookie(req, res, username);
+    setAdminCookie(req, res, admin);
     res.json({ ok: true, username });
   })
 );
@@ -638,9 +672,11 @@ app.post('/api/admin/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/admin/me', (req, res) => {
-  res.json({ username: req.session.adminUsername || null });
-});
+app.get('/api/admin/me', asyncRoute(async (req, res) => {
+  const admin = await loadStoreAdmin(req);
+  if (!admin && req.adminCookie) clearAdminCookie(req, res);
+  res.json({ username: admin ? admin.username : null });
+}));
 
 // ── Panel del dueño ───────────────────────────────────────────────────────
 
@@ -1056,4 +1092,4 @@ function init() {
   ensurePersonasIniciales().catch((err) => console.error('No se pudieron crear las personas iniciales:', err));
 }
 
-module.exports = { app, init };
+module.exports = { app, init, changeAdminPassword };
