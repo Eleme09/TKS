@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const { createHmac } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { test } = require('node:test');
@@ -126,10 +127,16 @@ test('perfil de TKS cambia la clave de Tienda y revoca solo sus sesiones', { tim
   const ceo = (await tksLogin('ceo')).cookie;
   assert.ok(cookie && ceo);
   const shopLogin = (username, password) => request('/api/admin/login', { shop: true, data: { username, password } });
+  const legacyCookie = u => {
+    const payload = Buffer.from(JSON.stringify({ u, exp: Date.now() + 60000 })).toString('base64url');
+    const signature = createHmac('sha256', 'fixture-tienda-session').update(payload).digest('base64url');
+    return 'tf_admin=' + payload + '.' + signature;
+  };
   const old = (await shopLogin('owner', oldStorePassword)).cookie;
   const other = (await shopLogin('otro', 'Clave-Otro')).cookie;
   assert.ok(old && other);
   assert.equal((await request('/api/admin/personas', { cookie: old, shop: true })).status, 200);
+  assert.equal((await request('/api/admin/personas', { cookie: legacyCookie('owner'), shop: true })).status, 200);
   assert.equal((await request(route, { data: change })).status, 401);
   assert.equal((await request(route, { cookie: ceo, data: change })).status, 403);
   assert.equal((await request(route, { cookie, data: { ...change, adminPassword: 'incorrecta' } })).status, 403);
@@ -138,6 +145,8 @@ test('perfil de TKS cambia la clave de Tienda y revoca solo sus sesiones', { tim
   assert.equal(admins[0].password_hash, cbHash);
   assert.ok(verifySecret(newPassword, tiendas[0].password_hash));
   assert.equal((await request('/api/admin/personas', { cookie: old, shop: true })).status, 401);
+  assert.equal((await request('/api/admin/personas', { cookie: legacyCookie('owner'), shop: true })).status, 401);
+  assert.equal((await request('/api/admin/personas', { cookie: legacyCookie('otro'), shop: true })).status, 200);
   assert.equal((await request('/api/admin/personas', { cookie: other, shop: true })).status, 200);
   assert.equal((await shopLogin('owner', oldStorePassword)).status, 401);
   assert.equal((await shopLogin('owner', newPassword)).status, 200);

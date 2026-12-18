@@ -9,7 +9,7 @@ const multer = require('multer');
 const { createClient } = require('@supabase/supabase-js');
 
 const lib = require('./lib');
-const { makeAdminPasswordChange } = require('./admin-password');
+const { makeAdminPasswordChange, ADMIN_ROTATION_SALT_PREFIX } = require('./admin-password');
 
 // La tienda corre DENTRO del servicio de TKS (se atiende por el host TIENDA_HOST,
 // ver server.js de la raíz). Sus variables llevan prefijo TIENDA_ porque TKS ya
@@ -351,7 +351,6 @@ function readAdminCookie(req) {
   try {
     const data = JSON.parse(Buffer.from(b64, 'base64url').toString());
     if (!data.u || !data.exp || data.exp < Date.now()) return null;
-    if (typeof data.v !== 'string') return null;
     return data;
   } catch (e) {
     return null;
@@ -392,7 +391,11 @@ async function loadStoreAdmin(req) {
   const token = req.adminCookie;
   if (!token) return null;
   const admin = await sbFindAdminByUsername(token.u);
-  return admin && token.v === adminCredentialVersion(admin.password_hash) ? admin : null;
+  if (!admin) return null;
+  // Cookies emitidas por la versión anterior siguen activas solo para cuentas
+  // que aún no han rotado su clave. No cerramos todas las sesiones al desplegar.
+  if (token.v === undefined) return admin.password_hash.startsWith(ADMIN_ROTATION_SALT_PREFIX) ? null : admin;
+  return token.v === adminCredentialVersion(admin.password_hash) ? admin : null;
 }
 
 async function requireAdmin(req, res, next) {

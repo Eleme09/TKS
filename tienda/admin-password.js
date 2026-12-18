@@ -1,6 +1,7 @@
 'use strict';
 
 const { hashSecret } = require('./lib');
+const ADMIN_ROTATION_SALT_PREFIX = 'tfv2_';
 
 function makeAdminPasswordChange({ findAdmin, replaceHash, now = Date.now }) {
   const attempts = new Map();
@@ -26,7 +27,7 @@ function makeAdminPasswordChange({ findAdmin, replaceHash, now = Date.now }) {
       }
       const admin = await findAdmin(target);
       if (!admin) return { status: 404, error: 'No se encontró ese usuario administrador de Tienda.' };
-      if (!(await replaceHash(admin, hashSecret(newPassword)))) {
+      if (!(await replaceHash(admin, hashSecret(newPassword, ADMIN_ROTATION_SALT_PREFIX)))) {
         return { status: 409, error: 'La cuenta cambió mientras guardabas. Revisa los datos e inténtalo nuevamente.' };
       }
       return { status: 200, username: target };
@@ -36,4 +37,4 @@ function makeAdminPasswordChange({ findAdmin, replaceHash, now = Date.now }) {
   };
 }
 
-module.exports = { makeAdminPasswordChange };
+module.exports = { makeAdminPasswordChange, ADMIN_ROTATION_SALT_PREFIX };
