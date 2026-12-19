@@ -25,6 +25,7 @@ const {
   DEFAULT_OWES_ALERT_MESSAGE,
   isAttendanceDemoSession, ATTENDANCE_DEMO_USERNAME,
 } = require('./chaturbate-lib');
+const { officialOrTracked, validateOfficialClose, reconcileOfficialClose } = require('./official-close');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -37,6 +38,7 @@ const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
 // Sin ella, sigue funcionando con la anon de siempre (comportamiento anterior).
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const SUPABASE_API_KEY = SUPABASE_SERVICE_KEY || SUPABASE_ANON_KEY;
+const OFFICIAL_CLOSES_ENABLED = process.env.TKS_OFFICIAL_CLOSES_ENABLED === '1' && !!SUPABASE_SERVICE_KEY;
 const SESSION_SECRET = process.env.SESSION_SECRET;
 if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !SESSION_SECRET) {
   console.error('Faltan variables de entorno (SUPABASE_URL, SUPABASE_ANON_KEY, SESSION_SECRET). Revisa env.bat (local) o las Environment Variables en Render.');
@@ -2578,6 +2580,48 @@ async function sbFetchPeriodBaseForUserSince(username, sincePeriodStartStr) {
   return sbFetchMoneyRows('cb_chaturbate_period_base', qs);
 }
 
+async function sbReadOfficialCloses({ username, start, end }) {
+  if (!OFFICIAL_CLOSES_ENABLED) return [];
+  const qs = new URLSearchParams({
+    select: 'username,period_start,period_end,official_tokens',
+    period_start: (end ? 'eq.' : 'gte.') + start,
+    order: 'period_start.asc,username.asc',
+  });
+  if (username) qs.set('username', 'eq.' + username);
+  if (end) qs.set('period_end', 'eq.' + end);
+  return sbFetchAllRows('cb_chaturbate_official_closes', '?' + qs);
+}
+
+async function sbInsertOfficialClose(record) {
+  const resp = await fetch(SUPABASE_URL + '/rest/v1/cb_chaturbate_official_closes?on_conflict=username,period_start,period_end', {
+    method: 'POST',
+    headers: { ...SB_HEADERS, Prefer: 'resolution=ignore-duplicates,return=representation' },
+    body: JSON.stringify(record),
+  });
+  if (!resp.ok) throw new Error('No se pudo escribir el cierre oficial (' + resp.status + ')');
+  return (await resp.json()).length === 1;
+}
+
+async function trackedChaturbateForClose(username, period) {
+  const start = new Date(period.start).toISOString();
+  const filterRows = (rows, field) => rows.filter(r => {
+    const at = Date.parse(r[field]);
+    return at >= period.start && at <= period.end;
+  });
+  const samePeriod = r => r.period_start === period.startDate && r.period_end === period.endDate;
+  const [tips, ticks, bases, extras] = await Promise.all([
+    sbFetchUserTipsSince(username, start), sbFetchUserBalanceTicksSince(username, start),
+    sbFetchPeriodBaseForUserSince(username, period.startDate),
+    sbFetchChaturbateExtraEarningsForUserSince(username, period.startDate),
+  ]);
+  return resolveChaturbateTokens({
+    base: bases.find(samePeriod) || null,
+    ticks: filterRows(ticks, 'sampled_at'),
+    tips: filterRows(tips, 'created_at'),
+    extraTokens: extras.filter(samePeriod).reduce((sum, r) => sum + r.tokens, 0),
+  });
+}
+
 // resolveChaturbateTokens ahora vive en chaturbate-lib.js (testeada ahi con
 // node --test) — ver el require de arriba.
 
@@ -2991,12 +3035,13 @@ async function buildStudioPayoutHistory(count) {
   const modeloUsernames = models.filter((m) => m.role === 'modelo').map((m) => m.username);
 
   return Promise.all(periods.map(async (p, idx) => {
-    const [tips, stripchat, chaturbateExtra, balanceTicks, periodBases] = await Promise.all([
+    const [tips, stripchat, chaturbateExtra, balanceTicks, periodBases, officialCloses] = await Promise.all([
       sbFetchTipsInRange(new Date(p.start).toISOString(), new Date(p.end).toISOString()),
       sbFetchStripchatEarningsForPeriod(p.startDate, p.endDate),
       sbFetchChaturbateExtraEarningsForPeriod(p.startDate, p.endDate),
       sbFetchBalanceTicksInRange(new Date(p.start).toISOString(), new Date(p.end).toISOString()),
       sbFetchPeriodBaseForPeriod(p.startDate, p.endDate),
+      idx === 0 ? [] : sbReadOfficialCloses({ start: p.startDate, end: p.endDate }),
     ]);
     const tipsByUser = {}, tipRowsByUser = {};
     for (const t of tips) {
@@ -3012,6 +3057,7 @@ async function buildStudioPayoutHistory(count) {
     const baseByUser = {};
     for (const b of periodBases) baseByUser[b.username] = b;
 
+    const officialByUser = new Map(officialCloses.map(o => [o.username, o.official_tokens]));
     let totalTokens = 0;
     for (const username of modeloUsernames) {
       const chaturbateTokens = resolveChaturbateTokens({
@@ -3020,7 +3066,7 @@ async function buildStudioPayoutHistory(count) {
         tips: tipRowsByUser[username] || [],
         extraTokens: chaturbateExtraByUser[username] || 0,
       });
-      totalTokens += chaturbateTokens + (stripchatByUser[username] || 0);
+      totalTokens += officialOrTracked(officialByUser.get(username), chaturbateTokens) + (stripchatByUser[username] || 0);
     }
     const payoutUSD = totalTokens * STUDIO_PAYOUT_RATE_USD_PER_TOKEN;
     const payoutCOP = dollar.rate ? payoutUSD * dollar.rate : null;
@@ -3968,15 +4014,17 @@ async function handleRequest(req, res) {
       const periods = getQuincenaHistory(6, now);
       const oldestStart = periods[periods.length - 1].start;
       const oldestStartDate = periods[periods.length - 1].startDate;
-      const [tips, stripchatRows, chaturbateExtraRows, balanceTicks, periodBases, dollar] = await Promise.all([
+      const [tips, stripchatRows, chaturbateExtraRows, balanceTicks, periodBases, dollar, officialCloses] = await Promise.all([
         sbFetchUserTipsSince(username, new Date(oldestStart).toISOString()),
         sbFetchStripchatEarningsForUserSince(username, oldestStartDate),
         sbFetchChaturbateExtraEarningsForUserSince(username, oldestStartDate),
         sbFetchUserBalanceTicksSince(username, new Date(oldestStart).toISOString()),
         sbFetchPeriodBaseForUserSince(username, oldestStartDate),
         getDollarRate(),
+        sbReadOfficialCloses({ username, start: oldestStartDate }),
       ]);
 
+      const officialByPeriod = new Map(officialCloses.map(o => [o.period_start + '/' + o.period_end, o.official_tokens]));
       const rows = periods.map((p, idx) => {
         const periodTips = tips
           .filter((t) => { const ts = new Date(t.created_at).getTime(); return ts >= p.start && ts <= p.end; });
@@ -3989,7 +4037,7 @@ async function handleRequest(req, res) {
         const periodTicks = balanceTicks
           .filter((t) => { const ts = new Date(t.sampled_at).getTime(); return ts >= p.start && ts <= p.end; });
         const periodBase = periodBases.find((b) => b.period_start === periodStartStr && b.period_end === periodEndStr) || null;
-        const chaturbateTokens = resolveChaturbateTokens({
+        const chaturbateTrackedTokens = resolveChaturbateTokens({
           base: periodBase,
           ticks: periodTicks,
           tips: periodTips,
@@ -3998,6 +4046,8 @@ async function handleRequest(req, res) {
         const stripchatTokens = stripchatRows
           .filter((r) => r.period_start === periodStartStr && r.period_end === periodEndStr)
           .reduce((sum, r) => sum + r.tokens, 0);
+        const official = idx === 0 ? undefined : officialByPeriod.get(periodStartStr + '/' + periodEndStr);
+        const chaturbateTokens = officialOrTracked(official, chaturbateTrackedTokens);
         const total = chaturbateTokens + stripchatTokens;
         const payoutUSD = total * PAYOUT_RATE_USD_PER_TOKEN;
         const payoutCOP = dollar.rate ? payoutUSD * dollar.rate : null;
@@ -4006,6 +4056,9 @@ async function handleRequest(req, res) {
           payoutLabel: p.payoutLabel,
           totalTokens: total,
           chaturbateTokens,
+          chaturbateTrackedTokens,
+          chaturbateOfficial: official !== undefined,
+          periodStart: p.startDate,
           stripchatTokens,
           payoutUSD,
           payoutCOP,
@@ -4022,7 +4075,7 @@ async function handleRequest(req, res) {
       // selector de arriba.
       const studio = session.role === 'modelo' ? null : await buildStudioPayoutHistory(6);
 
-      const payslipPayload = { username, periods: rows, currency: CURRENCY, ...(studio ? { studio } : {}) };
+      const payslipPayload = { username, periods: rows, currency: CURRENCY, officialClosesEnabled: OFFICIAL_CLOSES_ENABLED, ...(studio ? { studio } : {}) };
       if (payslipsCache.size > 100) payslipsCache.clear();
       payslipsCache.set(payslipKey, { at: Date.now(), payload: payslipPayload });
       return sendJson(res, 200, payslipPayload);
@@ -4084,6 +4137,74 @@ async function handleRequest(req, res) {
     if (!ok) return sendJson(res, 500, { error: 'No se pudo guardar en la base de datos' });
     await sbLogAudit(session, 'stripchat_sync_live', username, { period: period.label, tokens });
     return sendJson(res, 200, { ok: true, username, period: period.label, tokens });
+  }
+
+  if (parsed.pathname === '/api/chaturbate-official-close' && req.method === 'GET') {
+    const session = await requireAdminOrCeo(req, res);
+    if (!session) return;
+    if (!OFFICIAL_CLOSES_ENABLED) return sendJson(res, 503, { error: 'La conciliación oficial aún no está configurada.' });
+    const period = getQuincenaHistory(6, Date.now()).slice(1).find(p => p.startDate === parsed.query.periodStart);
+    if (!period) return sendJson(res, 400, { error: 'Selecciona una quincena cerrada.' });
+    try {
+      const [models, schedule, official] = await Promise.all([
+        sbFetchAllModels(),
+        sbFetchMoneyRows('cb_attendance_schedule', '?select=username&shift=eq.tarde'),
+        sbReadOfficialCloses({ start: period.startDate, end: period.endDate }),
+      ]);
+      const roster = new Set(schedule.map(m => m.username));
+      const officialByUser = new Map(official.map(m => [m.username, m.official_tokens]));
+      const report = [];
+      for (const m of models) {
+        if (m.role !== 'modelo' || !roster.has(m.username)) continue;
+        const trackedTokens = await trackedChaturbateForClose(m.username, period);
+        const officialTokens = officialByUser.get(m.username) ?? null;
+        report.push({ username: m.username, trackedTokens, officialTokens,
+          difference: officialTokens === null ? null : officialTokens - trackedTokens });
+      }
+      return sendJson(res, 200, { period: period.label, models: report });
+    } catch (e) {
+      console.error('No se pudo leer la conciliación del turno: ' + e.message);
+      return sendJson(res, 502, { error: 'No se pudo cargar el corte. No se muestran totales parciales.' });
+    }
+  }
+
+  if (parsed.pathname === '/api/chaturbate-official-close' && req.method === 'POST') {
+    const session = await requireAdminOrCeo(req, res);
+    if (!session) return;
+    if (!OFFICIAL_CLOSES_ENABLED) return sendJson(res, 503, { error: 'La conciliación oficial aún no está configurada.' });
+    let body;
+    try { body = await readBody(req, 4096); } catch (_) { return sendJson(res, 400, { error: 'JSON inválido' }); }
+    const request = validateOfficialClose(body);
+    if (request.error) return sendJson(res, 400, { error: request.error });
+    const username = sanitizeUsername(body.username);
+    if (!username) return sendJson(res, 400, { error: 'Selecciona una modelo.' });
+    try {
+      const models = await sbFetchAllModels();
+      if (!models.some(m => m.username === username && m.role === 'modelo')) {
+        return sendJson(res, 404, { error: 'La modelo no existe.' });
+      }
+      const period = request.period;
+      const result = await reconcileOfficialClose({
+        record: {
+          username, period_start: period.startDate, period_end: period.endDate,
+          official_tokens: request.officialTokens, evidence: request.evidence,
+          entered_by: session.username,
+        },
+        expectedTracked: request.expectedTracked,
+        readOfficial: async () => (await sbReadOfficialCloses({ username, start: period.startDate, end: period.endDate }))[0],
+        readTracked: () => trackedChaturbateForClose(username, period),
+        insertOfficial: sbInsertOfficialClose,
+      });
+      if (result.error) return sendJson(res, result.status, { error: result.error });
+      payslipsCache.clear();
+      if (!result.already) await sbLogAudit(session, 'chaturbate_official_close', username, {
+        period: period.label, tracked: request.expectedTracked, official: request.officialTokens,
+      });
+      return sendJson(res, 200, { ok: true, already: result.already });
+    } catch (e) {
+      console.error('Error en conciliación oficial: ' + e.message);
+      return sendJson(res, 502, { error: 'No se pudo confirmar el guardado. Revisa el desprendible antes de reintentar.' });
+    }
   }
 
   if (parsed.pathname === '/api/chaturbate-csv/upload' && req.method === 'POST') {

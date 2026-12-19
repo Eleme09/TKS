@@ -1013,6 +1013,31 @@
           <label for="payslipUser">Modelo</label>
           <select id="payslipUser"></select>
         </div>
+        <details id="officialShiftPanel" hidden style="margin-bottom:16px;">
+          <summary>Verificar turno tarde</summary>
+          <form id="officialShiftForm" style="margin:10px 0;">
+            <div class="meta-small">Chaturbate · modelos asignadas actualmente al turno tarde. El estimado no sustituye el reporte oficial.</div>
+            <label for="officialShiftPeriod">Quincena cerrada</label>
+            <select id="officialShiftPeriod" required></select>
+            <button type="submit">Comparar todo el turno</button>
+            <div id="officialShiftResult" aria-live="polite"></div>
+          </form>
+        </details>
+        <details id="officialClosePanel" hidden style="margin-bottom:16px;">
+          <summary>Conciliar tokens de Chaturbate</summary>
+          <form id="officialCloseForm" style="margin:10px 0;">
+            <div class="meta-small">Usa el total oficial de Chaturbate para la quincena completa. No incluyas Stripchat ni sumes propinas o ventas aparte.</div>
+            <label for="officialClosePeriod">Quincena cerrada</label>
+            <select id="officialClosePeriod" required></select>
+            <label for="officialCloseTokens">Total oficial en tokens</label>
+            <input id="officialCloseTokens" type="number" min="0" max="2147483647" step="1" required>
+            <label for="officialCloseEvidence">Referencia del reporte oficial</label>
+            <input id="officialCloseEvidence" type="text" minlength="3" maxlength="160" placeholder="Ej. Ganancias del período, 1 al 15 dic." required>
+            <div id="officialClosePreview" class="meta-small" aria-live="polite"></div>
+            <button id="officialCloseSubmit" type="submit">Confirmar total oficial</button>
+            <div id="officialCloseStatus" class="meta-small" role="status"></div>
+          </form>
+        </details>
         <div id="payslipsList"></div>
         <button id="btnExportCsv" type="button" style="display:none; margin-top:14px; background:var(--surface-2); color:var(--text); border:1px solid var(--border);">Descargar CSV</button>
       </div>
@@ -2127,8 +2152,104 @@
     setTimeout(function () { el.btnSaveDisplayName.textContent = 'Guardar'; }, 1500);
   });
 
+  const officialUi = Object.fromEntries(
+    ['Panel','Form','Period','Tokens','Evidence','Preview','Submit','Status'].map(
+      function (key) { return [key, document.getElementById('officialClose' + key)]; }
+    )
+  );
+  const shiftUi = Object.fromEntries(['Panel','Form','Period','Result'].map(
+    function (key) { return [key, document.getElementById('officialShift' + key)]; }
+  ));
+  let shiftCloseRequest = 0;
+  shiftUi.Form.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const gen = sessionGen;
+    const request = ++shiftCloseRequest;
+    shiftUi.Result.textContent = 'Cargando cierre…';
+    try {
+      const response = await fetch('/api/chaturbate-official-close?periodStart=' + encodeURIComponent(shiftUi.Period.value));
+      const data = await response.json();
+      if (gen !== sessionGen || request !== shiftCloseRequest) return;
+      if (!response.ok) {
+        shiftUi.Result.textContent = data.error || 'No se pudo comparar el turno.';
+        return;
+      }
+      shiftUi.Result.replaceChildren();
+      if (!data.models.length) shiftUi.Result.textContent = 'No hay modelos asignadas al turno tarde.';
+      for (const m of data.models) {
+        const row = document.createElement('p');
+        row.className = 'meta-small';
+        row.textContent = m.username + ' · TKS: ' + m.trackedTokens.toLocaleString('es-CO') +
+          (m.officialTokens === null ? ' · Oficial pendiente' :
+            ' · Oficial: ' + m.officialTokens.toLocaleString('es-CO') +
+            ' · Diferencia: ' + m.difference.toLocaleString('es-CO', { signDisplay: 'always' }));
+        shiftUi.Result.appendChild(row);
+      }
+    } catch (_) {
+      if (gen === sessionGen && request === shiftCloseRequest) shiftUi.Result.textContent = 'No se pudo comparar el turno.';
+    }
+  });
+
+  let officialCloseContext = null;
+  function renderOfficialClosePreview() {
+    const p = officialCloseContext && officialCloseContext.periods.find(
+      function (period) { return period.periodStart === officialUi.Period.value; }
+    );
+    const n = officialUi.Tokens.valueAsNumber;
+    const valid = Number.isSafeInteger(n) && n >= 0 && n <= 2147483647;
+    officialUi.Submit.disabled = !p || !valid;
+    officialUi.Preview.textContent = p
+      ? 'TKS estimó ' + p.chaturbateTrackedTokens.toLocaleString('es-CO') + ' tokens.'
+          + (valid ? ' Diferencia: ' + (n - p.chaturbateTrackedTokens).toLocaleString('es-CO', { signDisplay: 'always' }) + ' tokens.' : '')
+      : '';
+    return valid ? p : null;
+  }
+
+  officialUi.Period.addEventListener('change', renderOfficialClosePreview);
+  officialUi.Tokens.addEventListener('input', renderOfficialClosePreview);
+  officialUi.Form.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const p = renderOfficialClosePreview();
+    const ctx = officialCloseContext;
+    if (!p || !ctx || el.payslipUser.value !== ctx.username) return;
+    const n = officialUi.Tokens.valueAsNumber;
+    if (!window.confirm(ctx.username + ' · ' + p.label + ': guardar ' + n.toLocaleString('es-CO') +
+        ' tokens como total oficial de Chaturbate. Stripchat no cambia. ¿Confirmar?')) return;
+    const gen = sessionGen;
+    officialUi.Submit.disabled = true;
+    officialUi.Status.textContent = 'Guardando…';
+    try {
+      const response = await fetch('/api/chaturbate-official-close', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: ctx.username, periodStart: p.periodStart, officialTokens: n,
+          expectedTracked: p.chaturbateTrackedTokens, evidence: officialUi.Evidence.value, confirm: true,
+        }),
+      });
+      const result = await response.json();
+      if (gen !== sessionGen || el.payslipUser.value !== ctx.username) return;
+      if (!response.ok) {
+        officialUi.Status.textContent = result.error || 'No se pudo conciliar.';
+        return;
+      }
+      officialUi.Tokens.value = '';
+      officialUi.Evidence.value = '';
+      await refreshPayslips();
+      if (gen === sessionGen && el.payslipUser.value === ctx.username) officialUi.Status.textContent = 'Cierre guardado.';
+    } catch (_) {
+      if (gen === sessionGen && el.payslipUser.value === ctx.username) officialUi.Status.textContent = 'No se pudo comprobar el guardado. Actualiza antes de reintentar.';
+    } finally {
+      renderOfficialClosePreview();
+    }
+  });
+
   async function refreshPayslips() {
     const gen = sessionGen;
+    officialUi.Panel.hidden = true;
+    officialCloseContext = null;
+    shiftCloseRequest++;
+    shiftUi.Panel.hidden = true;
+    shiftUi.Result.replaceChildren();
     const canManage = currentRole === 'administrador' || currentRole === 'ceo';
     el.payslipModelPicker.style.display = canManage ? 'block' : 'none';
 
@@ -2153,6 +2274,26 @@
     const data = await r2.json();
     if (gen !== sessionGen) return;
 
+    if (canManage && el.payslipUser.value !== targetUser) return;
+    if (canManage && data.officialClosesEnabled) {
+      const closed = (data.periods || []).filter(function (p) { return p.closed; });
+      shiftUi.Period.replaceChildren();
+      for (const p of closed) shiftUi.Period.add(new Option(p.label, p.periodStart));
+      shiftUi.Panel.hidden = closed.length === 0;
+      const pending = closed.filter(function (p) { return !p.chaturbateOfficial; });
+      officialCloseContext = { username: targetUser, periods: pending };
+      officialUi.Period.replaceChildren();
+      const placeholder = new Option('Selecciona una quincena', '', true, true);
+      placeholder.disabled = true;
+      officialUi.Period.add(placeholder);
+      for (const p of pending) officialUi.Period.add(new Option(p.label, p.periodStart));
+      officialUi.Tokens.value = '';
+      officialUi.Evidence.value = '';
+      officialUi.Status.textContent = '';
+      officialUi.Panel.hidden = pending.length === 0;
+      renderOfficialClosePreview();
+    }
+
     el.payslipsList.innerHTML = (data.periods || []).map(function (p, idx) {
       const usd = fmtUSD(p.payoutUSD);
       const cop = p.payoutCOP != null ? fmtCOP(p.payoutCOP) + (p.copIsApproximate ? ' (aprox.)' : '') : '—';
@@ -2169,6 +2310,8 @@
           '<div class="stat"><div class="k">Tokens</div><div class="v">' + p.totalTokens.toLocaleString('es-ES') + '</div>' + breakdown + '</div>' +
           '<div class="stat hero"><div class="k">Desprendible</div><div class="v">' + usd + '</div><div class="meta-small">' + cop + '</div></div>' +
         '</div>' +
+        (data.officialClosesEnabled && p.closed ? '<div class="meta-small">' +
+          (p.chaturbateOfficial ? 'Chaturbate: total oficial conciliado' : 'Chaturbate: estimado de TKS, pendiente de conciliación') + '</div>' : '') +
         '<div class="meta-small" style="margin-top:10px;">Pago: ' + p.payoutLabel + '</div>' +
       '</div>';
     }).join('');
@@ -3847,6 +3990,7 @@
     stripchat_earnings_save: 'guardó tokens de Stripchat pegados a mano',
     chaturbate_extra_earnings_save: 'guardó otros ingresos de Chaturbate a mano',
     chaturbate_csv_upload: 'subió un historial de transacciones de Chaturbate para',
+    chaturbate_official_close: 'confirmó el total de Chaturbate para',
     chaturbate_stats_token_set: 'activó el seguimiento automático de balance de Chaturbate para',
     news_post_create: 'publicó una noticia',
     news_post_delete: 'eliminó una noticia',
