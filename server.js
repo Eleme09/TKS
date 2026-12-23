@@ -3556,6 +3556,31 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true });
   }
 
+  // Solo el administrador real de TKS puede restablecer claves de Tienda, reautenticándose.
+  if (parsed.pathname === '/api/me/tienda/change-password' && req.method === 'POST') {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = await requireAdmin(req, res);
+    if (!session) return;
+    if (session.role !== 'administrador' || session.type !== 'admin' || session.impersonating || session.admin_return) {
+      return sendJson(res, 403, { error: 'Vuelve a tu perfil de administrador.' });
+    }
+    if (!tiendaService) return sendJson(res, 503, { error: 'La tienda no está disponible en este entorno.' });
+    if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+      return sendJson(res, 415, { error: 'Formato no válido.' });
+    }
+    let body;
+    try { body = await readBody(req, 4096); } catch { return sendJson(res, 400, { error: 'Solicitud inválida.' }); }
+    const actor = await sbFindAdmin(session.username);
+    if (!actor || actor.role !== 'administrador' || actor.must_change_password || (session.v || 1) !== (actor.session_version || 1)) {
+      return sendJson(res, 403, { error: 'Vuelve a iniciar sesión como administrador.' });
+    }
+    const result = await tiendaService.changeAdminPassword(session.username, body,
+      (password) => verifyPassword(password, actor.password_hash));
+    if (result.status !== 200) return sendJson(res, result.status, { error: result.error });
+    await sbLogAudit(session, 'change_tienda_admin_password', result.username);
+    return sendJson(res, 200, { ok: true });
+  }
+
   // Oculta/muestra el nombre del administrador ante otros administradores (funcion exclusiva de rol administrador).
   if (parsed.pathname === '/api/me/toggle-name' && req.method === 'POST') {
     const session = await requireAdmin(req, res);
@@ -5298,12 +5323,12 @@ async function handleRequest(req, res) {
 // y se atiende solo cuando la petición llega por TIENDA_HOST (ej. tienda.placerstudios.online).
 // Sin TIENDA_HOST, o si la tienda falla al cargar, TKS queda exactamente igual que antes.
 const TIENDA_HOST = (process.env.TIENDA_HOST || '').trim().toLowerCase();
-let tiendaApp = null;
+let tiendaService = null;
 if (TIENDA_HOST) {
   try {
     const tienda = require('./tienda/server');
-    tiendaApp = tienda.app;
     tienda.init();
+    tiendaService = tienda;
   } catch (e) {
     console.error('La tienda no se cargó (TKS sigue normal): ' + e.message);
   }
@@ -5312,8 +5337,8 @@ if (TIENDA_HOST) {
 const remoteRelay = require('./remote/relay').create({ SUPABASE_URL, SB_HEADERS, getSession, sbLogAudit, sendJson, readBody });
 
 const server = http.createServer((req, res) => {
-  if (tiendaApp && String(req.headers.host || '').split(':')[0].toLowerCase() === TIENDA_HOST) {
-    tiendaApp(req, res);
+  if (tiendaService && String(req.headers.host || '').split(':')[0].toLowerCase() === TIENDA_HOST) {
+    tiendaService.app(req, res);
     return;
   }
   handleRequest(req, res).catch((e) => {
