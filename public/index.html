@@ -2759,7 +2759,13 @@
   let avisoRechazoEstaSesion = false;
   function mostrarAvisoRechazos(excusas) {
     if (avisoRechazoEstaSesion) return;
-    const pendientes = excusas.filter(function (x) { return x.status === 'rechazada' && x.reject_reason; });
+    // Solo rechazos de los últimos 3 días (pedido 2026-12-23).
+    const hace3Dias = Date.now() - 3 * 24 * 3600 * 1000;
+    const pendientes = excusas.filter(function (x) {
+      if (x.status !== 'rechazada' || !x.reject_reason) return false;
+      const t = x.reviewed_at ? new Date(x.reviewed_at).getTime() : 0;
+      return t >= hace3Dias;
+    });
     if (!pendientes.length) return;
     let conteo = {};
     try { conteo = JSON.parse(localStorage.getItem('rechazosAvisos') || '{}') || {}; } catch (e) { conteo = {}; }
