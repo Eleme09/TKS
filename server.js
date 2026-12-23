@@ -16,7 +16,7 @@ const {
   isNearChaturbateCashout, parseChaturbateTransactionsCsv,
   sumChaturbateCsvEarningsForPeriod,
   studioDateStr, studioTimeStr, studioScheduledMs, studioWallToMs, studioQuincenaRange, previousAttendancePeriod, pickWorkDate,
-  EARLY_EXIT_CHARGE_ENABLED, isStudioSunday, resolveCorrectionEntryMs, findBroadcastEarlyExit, computeLateMinutes, sumLateMinutes, sumEarlyExitMinutes, computeEarlyExitMinutes, lateDebtHours, lateDebtCop, lateDebtCopCapped,
+  EARLY_EXIT_CHARGE_ENABLED, isStudioSunday, setSundayKindOverrides, sundayKindOverride, resolveCorrectionEntryMs, findBroadcastEarlyExit, computeLateMinutes, sumLateMinutes, sumEarlyExitMinutes, computeEarlyExitMinutes, lateDebtHours, lateDebtCop, lateDebtCopCapped,
   ATTENDANCE_SHIFTS, normalizeClock, shiftById, shiftFromTimes, shiftLabel,
   SHIFT_NO_SHOW_LIMIT, isShiftClaimBlocked,
   isHttpStatusApiError, API_ERROR_BURST_WINDOW_MS, API_ERROR_BURST_THRESHOLD, evaluateApiErrorBurst,
@@ -1232,6 +1232,28 @@ async function sbUpsertAttendanceSchedule(username, entryTime, exitTime, shift) 
   return r.ok;
 }
 
+// Tipo de domingo elegido en Configuración (tabla cb_sunday_kind). Se carga en
+// cada armado de asistencia para que la regla de domingo siempre esté al día.
+async function sbFetchSundayKinds() {
+  const r = await fetch(SUPABASE_URL + '/rest/v1/cb_sunday_kind?select=work_date,kind,set_by,updated_at&order=work_date.desc', { headers: SB_HEADERS });
+  return r.ok ? r.json() : [];
+}
+
+async function refreshSundayKinds() {
+  const rows = await sbFetchSundayKinds().catch(() => []);
+  setSundayKindOverrides(rows);
+  return rows;
+}
+
+async function sbUpsertSundayKind(workDate, kind, setBy) {
+  const r = await fetch(SUPABASE_URL + '/rest/v1/cb_sunday_kind?on_conflict=work_date', {
+    method: 'POST',
+    headers: { ...SB_HEADERS, Prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify({ work_date: workDate, kind, set_by: setBy, updated_at: new Date().toISOString() }),
+  });
+  return r.ok;
+}
+
 async function sbListAttendanceDays(fromDate, toDate, username) {
   let qs = '?select=*&work_date=gte.' + encodeURIComponent(fromDate) + '&work_date=lte.' + encodeURIComponent(toDate);
   if (username) qs += '&username=eq.' + encodeURIComponent(username);
@@ -1624,6 +1646,7 @@ async function annotateSpecialShifts(days, period, eventsByUser, now) {
 }
 
 async function buildAttendancePayload(session) {
+  await refreshSundayKinds();
   const now = Date.now();
   const today = studioDateStr(now);
   const period = studioQuincenaRange(today);
@@ -1667,6 +1690,7 @@ async function buildAttendancePayload(session) {
   // reclamó nada igual queda como extra, porque pudo ser algo hablado. No
   // lleva conteo de horas transmitidas ni retraso.
   await annotateSpecialShifts(days, period, eventsByUser, now);
+  for (const d of days) { const sk = sundayKindOverride(d.work_date); if (sk) d.sunday_kind = sk; }
   for (const d of days) {
     if (d.special_day) continue;
     const hers = scheduleByUser[d.username];
@@ -1828,6 +1852,7 @@ async function buildAttendancePayload(session) {
 // lectura -- nada de esto se puede validar/corregir desde aca, para eso esta
 // la vista del dia en curso.
 async function buildAttendanceHistoryPayload(session, refDateStr) {
+  await refreshSundayKinds();
   const period = studioQuincenaRange(refDateStr);
   if (!period) return null;
   const isStaff = session.role === 'administrador' || session.role === 'ceo';
@@ -5016,6 +5041,45 @@ async function handleRequest(req, res) {
   // la suma que alimenta debt_cop/debt_hours/owes_social_security (ver
   // sumLateMinutes en chaturbate-lib.js). Reversible: mandar excused:false
   // vuelve a contarlo, por si se marcó por error.
+  // Configuración de domingos (pedido 2026-12-23): CEO y admin marcan cada
+  // domingo como normal, extra, recuperación u obligatorio.
+  if (parsed.pathname === '/api/attendance/sunday-kinds' && req.method === 'GET') {
+    const session = await requireAdminOrCeo(req, res);
+    if (!session) return;
+    const rows = await refreshSundayKinds();
+    // Últimos 8 domingos y los 2 próximos, para que se vean también los de la quincena.
+    const out = [];
+    const today = new Date();
+    const start = new Date(today.getTime() - 8 * 7 * 24 * 3600 * 1000);
+    for (let t = start; t.getTime() <= today.getTime() + 14 * 24 * 3600 * 1000; t = new Date(t.getTime() + 24 * 3600 * 1000)) {
+      const ds = studioDateStr(t.getTime());
+      if (new Date(ds + 'T12:00:00Z').getUTCDay() !== 0) continue;
+      const row = rows.find((r) => r.work_date === ds);
+      out.push({ work_date: ds, kind: row ? row.kind : null, set_by: row ? row.set_by : null });
+    }
+    return sendJson(res, 200, { sundays: out });
+  }
+  if (parsed.pathname === '/api/attendance/sunday-kind' && req.method === 'POST') {
+    const session = await requireAdminOrCeo(req, res);
+    if (!session) return;
+    let body;
+    try { body = await readBody(req); } catch (e) { return sendJson(res, 400, { error: 'JSON inválido' }); }
+    const workDate = typeof body.work_date === 'string' ? body.work_date : '';
+    const kind = typeof body.kind === 'string' ? body.kind : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate) || new Date(workDate + 'T12:00:00Z').getUTCDay() !== 0) {
+      return sendJson(res, 400, { error: 'Elige un domingo válido' });
+    }
+    if (!['normal', 'extra', 'recuperacion', 'obligatorio'].includes(kind)) {
+      return sendJson(res, 400, { error: 'Tipo de domingo inválido' });
+    }
+    if (!(await sbUpsertSundayKind(workDate, kind, session.username))) {
+      return sendJson(res, 500, { error: 'No se pudo guardar el domingo' });
+    }
+    await refreshSundayKinds();
+    await sbLogAudit(session, 'sunday_kind_set', workDate, kind);
+    return sendJson(res, 200, { ok: true });
+  }
+
   // Reenvía el aviso de excusa rechazada a las modelos rechazadas en los últimos
   // 3 días (pedido 2026-12-23: para que quien no lo vio lo vuelva a ver). Mismo
   // tag por día, así que reemplaza el aviso anterior en vez de duplicarlo.

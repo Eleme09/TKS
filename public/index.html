@@ -745,6 +745,9 @@
   .day-tag { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; margin-top: 2px; }
   tr.day-extra .day-tag { color: #5fdcaa; }
   tr.day-recuperacion .day-tag { color: #7cb7ff; }
+  tr.day-obligatorio td { background-image: linear-gradient(rgba(245,184,65,0.13), rgba(245,184,65,0.13)); }
+  tr.day-obligatorio td:first-child { box-shadow: inset 3px 0 0 #f5b841; }
+  tr.day-obligatorio .day-tag { color: #f5b841; }
   /* Extra/recuperación cumplida ese día (2026-10-20): horas al lado de las
      normales y etiqueta en Novedad, verde extra / azul recuperación. */
   .xh { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
@@ -1211,6 +1214,12 @@
         </div>
 
         <div id="attSubConfig" style="display:none;">
+          <div class="card" id="attSundayCard">
+            <h3 class="card-title">Domingos</h3>
+            <div class="meta-small" style="margin-bottom:12px;">Cada domingo puede ser normal, extra, recuperación u obligatorio. Obligatorio = día de trabajo normal: si falta, se cobra igual que un día de semana.</div>
+            <div id="attSundayList"></div>
+            <div id="attSundayError" class="meta-small" style="color:#ff8fbe;"></div>
+          </div>
           <div class="card" id="attConfigCard" style="display:none;">
             <h3 class="card-title">Horarios y umbral</h3>
             <div class="meta-small" style="margin-bottom:12px;">Hora de entrada de cada modelo y el retraso acumulado que activa que asuma su propia seguridad social.</div>
@@ -2686,8 +2695,9 @@
         salida = attHora(d.exit_at);
       }
       var spDay = d.special_day;
-      return '<tr' + (spDay ? ' class="day-' + spDay + '"' : '') + '>'
-        + '<td class="num">' + attFechaCorta(d.work_date) + (spDay ? '<span class="day-tag">' + (spDay === 'recuperacion' ? 'Recuperación' : 'Extra') + '</span>' : '') + '</td>'
+      var oblDay = !spDay && d.sunday_kind === 'obligatorio';
+      return '<tr' + (spDay ? ' class="day-' + spDay + '"' : oblDay ? ' class="day-obligatorio"' : '') + '>'
+        + '<td class="num">' + attFechaCorta(d.work_date) + (spDay ? '<span class="day-tag">' + (spDay === 'recuperacion' ? 'Recuperación' : 'Extra') + '</span>' : oblDay ? '<span class="day-tag">Obligatorio</span>' : '') + '</td>'
         + (withName ? '<td class="num">' + escapeHtml(d.username) + '</td>' : '')
         + '<td class="num">' + entrada + '</td>'
         + '<td class="num">' + salida + '</td>'
@@ -3337,6 +3347,41 @@
     await refreshAttendance();
   }
 
+  // Domingos (pedido 2026-12-23): CEO y admin eligen el tipo de cada domingo.
+  const SUNDAY_KIND_LABEL = { normal: 'Normal', extra: 'Extra', recuperacion: 'Recuperación', obligatorio: 'Obligatorio' };
+  async function loadSundayKinds() {
+    const list = document.getElementById('attSundayList');
+    if (!list) return;
+    const r = await fetch('/api/attendance/sunday-kinds');
+    const data = await r.json().catch(function () { return {}; });
+    if (!r.ok) { list.textContent = data.error || 'No se pudieron cargar los domingos'; return; }
+    list.innerHTML = (data.sundays || []).map(function (s) {
+      const current = s.kind || 'extra';
+      const opts = Object.keys(SUNDAY_KIND_LABEL).map(function (k) {
+        return '<option value="' + k + '"' + (k === current ? ' selected' : '') + '>' + SUNDAY_KIND_LABEL[k] + '</option>';
+      }).join('');
+      const nota = s.kind ? '' : ' <span class="muted">(sin elegir: cuenta como extra)</span>';
+      return '<div class="att-sunday-row" style="display:flex;align-items:center;gap:10px;margin:6px 0;">'
+        + '<span style="min-width:150px;">' + attFechaCorta(s.work_date) + nota + '</span>'
+        + '<select class="att-sunday-select" data-date="' + s.work_date + '">' + opts + '</select>'
+        + '</div>';
+    }).join('') || '<div class="muted">No hay domingos para mostrar.</div>';
+    list.querySelectorAll('.att-sunday-select').forEach(function (sel) {
+      sel.addEventListener('change', function () { saveSundayKind(sel.dataset.date, sel.value); });
+    });
+  }
+  async function saveSundayKind(workDate, kind) {
+    const err = document.getElementById('attSundayError');
+    if (err) err.textContent = '';
+    const r = await fetch('/api/attendance/sunday-kind', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ work_date: workDate, kind: kind }),
+    });
+    const data = await r.json().catch(function () { return {}; });
+    if (!r.ok) { if (err) err.textContent = data.error || 'No se pudo guardar'; return loadSundayKinds(); }
+    await refreshAttendance();
+  }
+
   // Prellena el textarea con el mensaje YA guardado para la modelo elegida
   // en el select — no toca el textarea si el admin/ceo está escribiendo en
   // ese momento (mismo patrón que el resto de los campos de Asistencia).
@@ -3391,6 +3436,7 @@
       el.attSubHistorial.style.display = sub === 'historial' ? '' : 'none';
       el.attSubConfig.style.display = sub === 'config' ? '' : 'none';
       if (sub === 'historial') refreshAttendanceHistory();
+      if (sub === 'config') loadSundayKinds();
     });
   });
   // Un justificante largo se muestra recortado a dos líneas; tocarlo lo abre.

@@ -982,3 +982,24 @@ describe('isAttendanceDemoSession', () => {
     assert.strictEqual(lib.isAttendanceDemoSession(null), false);
   });
 });
+
+describe('tipo de domingo elegido en Configuración (cb_sunday_kind)', () => {
+  test('domingo obligatorio o normal NO es especial; extra y recuperación sí', () => {
+    lib.setSundayKindOverrides([
+      { work_date: '2026-12-20', kind: 'obligatorio' },
+      { work_date: '2026-12-27', kind: 'normal' },
+      { work_date: '2026-12-13', kind: 'extra' },
+      { work_date: '2026-12-06', kind: 'recuperacion' },
+    ]);
+    assert.equal(lib.isStudioSunday('2026-12-20'), false);
+    assert.equal(lib.isStudioSunday('2026-12-27'), false);
+    assert.equal(lib.isStudioSunday('2026-12-13'), true);
+    assert.equal(lib.isStudioSunday('2026-12-06'), true);
+    lib.setSundayKindOverrides([]);
+  });
+  test('sin fila, un domingo sigue siendo especial (comportamiento de siempre)', () => {
+    lib.setSundayKindOverrides([]);
+    assert.equal(lib.isStudioSunday('2026-12-20'), true);
+    assert.equal(lib.isStudioSunday('2026-12-21'), false);
+  });
+});

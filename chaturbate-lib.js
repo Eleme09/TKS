@@ -664,9 +664,23 @@ function previousAttendancePeriod(dateStr) {
 // cruzados (las de la mañana entran en la tarde y al revés), no una jornada
 // normal. No suma retraso ni salida antes de tiempo, haya o no una extra
 // reclamada en el calendario — puede ser algo hablado de palabra.
+// Tipo de cada domingo, elegido por CEO/admin en Configuración (tabla
+// cb_sunday_kind): 'normal' y 'obligatorio' son días de trabajo normal (cuentan
+// retraso, falta y deuda como un día de semana); 'extra' y 'recuperacion' siguen
+// como día especial. Un domingo sin fila conserva el comportamiento de siempre.
+const sundayKindOverrides = new Map();
+function setSundayKindOverrides(rows) {
+  sundayKindOverrides.clear();
+  for (const r of rows || []) if (r && r.work_date) sundayKindOverrides.set(r.work_date, r.kind);
+}
+function sundayKindOverride(workDate) {
+  return sundayKindOverrides.get(workDate) || null;
+}
 function isStudioSunday(workDate) {
   if (typeof workDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) return false;
-  return new Date(workDate + 'T12:00:00Z').getUTCDay() === 0;
+  if (new Date(workDate + 'T12:00:00Z').getUTCDay() !== 0) return false;
+  const k = sundayKindOverrides.get(workDate);
+  return !(k === 'normal' || k === 'obligatorio');
 }
 
 // Interruptor (2026-10-21): el cobro por salir antes de tiempo está PAUSADO a
@@ -942,7 +956,7 @@ function isAttendanceDemoSession(session) {
 module.exports = {
   ATTENDANCE_DEMO_USERNAME, isAttendanceDemoSession,
   EARLY_EXIT_CHARGE_ENABLED,
-  isStudioSunday, findBroadcastEarlyExit, resolveCorrectionEntryMs,
+  isStudioSunday, setSundayKindOverrides, sundayKindOverride, findBroadcastEarlyExit, resolveCorrectionEntryMs,
   MESES,
   STUDIO_UTC_OFFSET_HOURS,
   studioDateStr,

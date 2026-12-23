@@ -266,6 +266,9 @@
   .day-tag { display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; margin-top: 2px; }
   tr.day-extra .day-tag { color: #5fdcaa; }
   tr.day-recuperacion .day-tag { color: #7cb7ff; }
+  tr.day-obligatorio td { background-image: linear-gradient(rgba(245,184,65,0.13), rgba(245,184,65,0.13)); }
+  tr.day-obligatorio td:first-child { box-shadow: inset 3px 0 0 #f5b841; }
+  tr.day-obligatorio .day-tag { color: #f5b841; }
   /* Extra/recuperación cumplida ese día (2026-10-20): horas al lado de las
      normales y etiqueta en Novedad, verde extra / azul recuperación. */
   .xh { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
@@ -608,8 +611,9 @@
       else salida = hora(d.exit_at);
 
       var spDay = d.special_day;
-      return '<tr' + (spDay ? ' class="day-' + spDay + '"' : '') + '>'
-        + '<td class="num">' + fecha(d.work_date) + (spDay ? '<span class="day-tag">' + (spDay === 'recuperacion' ? 'Recuperación' : 'Extra') + '</span>' : '') + '</td>'
+      var oblDay = !spDay && d.sunday_kind === 'obligatorio';
+      return '<tr' + (spDay ? ' class="day-' + spDay + '"' : oblDay ? ' class="day-obligatorio"' : '') + '>'
+        + '<td class="num">' + fecha(d.work_date) + (spDay ? '<span class="day-tag">' + (spDay === 'recuperacion' ? 'Recuperación' : 'Extra') + '</span>' : oblDay ? '<span class="day-tag">Obligatorio</span>' : '') + '</td>'
         + (withName ? '<td class="num">' + escapeHtml(d.username) + '</td>' : '')
         + '<td class="num">' + entrada + '</td>'
         + '<td class="num">' + salida + '</td>'
