@@ -4991,6 +4991,28 @@ async function handleRequest(req, res) {
   // la suma que alimenta debt_cop/debt_hours/owes_social_security (ver
   // sumLateMinutes en chaturbate-lib.js). Reversible: mandar excused:false
   // vuelve a contarlo, por si se marcó por error.
+  // Reenvía el aviso de excusa rechazada a las modelos rechazadas en los últimos
+  // 3 días (pedido 2026-12-23: para que quien no lo vio lo vuelva a ver). Mismo
+  // tag por día, así que reemplaza el aviso anterior en vez de duplicarlo.
+  if (parsed.pathname === '/api/attendance/resend-rejections' && req.method === 'POST') {
+    const session = await requireAdmin(req, res);
+    if (!session) return;
+    const now = new Date();
+    const from = new Date(now.getTime() - 3 * 24 * 3600 * 1000);
+    const fromStr = studioDateStr(from.getTime());
+    const toStr = studioDateStr(now.getTime());
+    const days = await sbListAttendanceDays(fromStr, toStr, null);
+    let sent = 0;
+    for (const d of days) {
+      const lateRejected = d.late_reject_reason && d.late_excuse_reviewed_at && new Date(d.late_excuse_reviewed_at).getTime() >= from.getTime();
+      const earlyRejected = d.early_exit_reject_reason && d.early_exit_reviewed_at && new Date(d.early_exit_reviewed_at).getTime() >= from.getTime();
+      if (lateRejected) { notifyExcuseRejected(d, 'retraso', d.late_reject_reason, true); sent++; }
+      if (earlyRejected) { notifyExcuseRejected(d, 'salida antes de tiempo', d.early_exit_reject_reason, false); sent++; }
+    }
+    await sbLogAudit(session, 'attendance_resend_rejections', String(sent));
+    return sendJson(res, 200, { ok: true, sent });
+  }
+
   if (parsed.pathname === '/api/attendance/day/excuse-late' && req.method === 'POST') {
     const session = await requireAdminOrCeo(req, res);
     if (!session) return;
