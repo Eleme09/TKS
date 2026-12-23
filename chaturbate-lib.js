@@ -280,7 +280,10 @@ const CASHOUT_WINDOW_MINUTES = 12;
 // las 04:30:00 (conni_f00x el 2026-11-12 todavia sumaba un tick a las 04:30:02
 // y el retiro recien se vio a las 04:36), y fuera de esta ventana se sondea
 // cada 2 min, asi que lo ganado entre la ultima lectura y el vaciado se perdia.
-const CASHOUT_POST_WINDOW_MINUTES = 6;
+// 2026-12-23: bajada a 0 (era 6). Un 403 en la franja 04:30-04:40 UTC se
+// repitió tres días seguidos (21, 22 y 23 dic, una modelo distinta cada día),
+// lo que pasa como bloqueo de la Stats API durante el sondeo posterior al corte.
+const CASHOUT_POST_WINDOW_MINUTES = 0;
 
 // Devuelve true si falta poco para el retiro automatico diario: ahi se sondea
 // denso para leer el balance mas alto posible antes de que se vacie a 0.
