@@ -635,7 +635,18 @@ async function sendOnlineNotifications(modelUsername) {
 // esta mal. No incluye a modelo -- es un problema tecnico que ella no puede
 // resolver, y ahora que las modelos tambien pueden suscribirse (para
 // Noticias) hay que ser explicito aqui en vez de mandarla a todos.
+// Modelos cuyas alertas (push y correo) están silenciadas mientras su cuenta
+// está bloqueada en Chaturbate (pedido 2026-12-28, madison_f00x). Siguen
+// conectadas y los errores siguen guardados en cb_api_errors; solo no avisan.
+const ALERTS_MUTED_MODELS = new Set(['madison_f00x']);
+function isAlertMuted(text) {
+  const t = String(text || '');
+  for (const u of ALERTS_MUTED_MODELS) if (t.includes(u)) return true;
+  return false;
+}
+
 async function sendConnectionAlert(modelUsername, reason) {
+  if (ALERTS_MUTED_MODELS.has(modelUsername)) return;
   const msg = 'Se cayó la conexión de ' + modelUsername + ': ' + reason;
   await sendPushToRole(['administrador', 'ceo'], msg, { tag: 'placer-conn-alert' });
   sendAlertEmail('Se cayó la conexión de ' + modelUsername, msg).catch(() => {});
@@ -2436,6 +2447,7 @@ async function sbLogApiError(source, message) {
     }
   }
   if (!shouldAlert) return;
+  if (isAlertMuted(message)) return;
 
   sendPushToRole('administrador', 'Error en ' + source + ': ' + alertMessage, { tag: 'placer-api-error' }).catch(() => {});
   sendAlertEmail('Error en ' + source, alertMessage).catch(() => {});
