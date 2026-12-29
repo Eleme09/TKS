@@ -730,6 +730,10 @@
   @keyframes modalIn { from { opacity: 0; transform: translateY(14px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
   .ui-modal-msg { font-size: 14.5px; line-height: 1.55; color: var(--text); white-space: pre-wrap; }
   .ui-modal-input { margin-top: 16px; }
+  .ui-modal-choices { gap: 8px; margin-top: 16px; }
+  .ui-modal-choice { width: 100%; text-align: left; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); cursor: pointer; white-space: normal; }
+  .ui-modal-choice strong { display: block; font-size: 14px; }
+  .ui-modal-choice span { display: block; margin-top: 3px; font-size: 12px; font-weight: 400; color: var(--muted); }
   .ui-modal-actions { display: flex; gap: 10px; margin-top: 22px; }
   .ui-modal-actions button { flex: 1; }
   .ui-modal-cancel { background: var(--surface-2); color: var(--text); border: 1px solid var(--border-strong); }
@@ -1367,6 +1371,7 @@
   <div class="ui-modal" role="dialog" aria-modal="true">
     <div class="ui-modal-msg" id="uiModalMsg"></div>
     <input id="uiModalInput" class="ui-modal-input" style="display:none;">
+    <div id="uiModalChoices" class="ui-modal-choices" style="display:none;"></div>
     <div class="ui-modal-actions">
       <button type="button" id="uiModalCancel" class="ui-modal-cancel">Cancelar</button>
       <button type="button" id="uiModalOk" class="btn-primary">Aceptar</button>
@@ -1417,6 +1422,22 @@
       function syncOk() { okBtn.disabled = matchText !== null && input.value !== matchText; }
       syncOk();
 
+      // choices: [{value, label, hint}] -> un boton por opcion; resuelve con el value.
+      var choicesEl = document.getElementById('uiModalChoices');
+      var choices = opts.choices || null;
+      choicesEl.innerHTML = '';
+      choicesEl.style.display = choices ? 'grid' : 'none';
+      okBtn.style.display = choices ? 'none' : '';
+      (choices || []).forEach(function (c) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ui-modal-choice';
+        var t = document.createElement('strong'); t.textContent = c.label; b.appendChild(t);
+        if (c.hint) { var h = document.createElement('span'); h.textContent = c.hint; b.appendChild(h); }
+        b.addEventListener('click', function () { cleanup(c.value); });
+        choicesEl.appendChild(b);
+      });
+
       function cleanup(result) {
         okBtn.disabled = false;
         input.removeEventListener('input', syncOk);
@@ -1428,7 +1449,7 @@
         resolve(result);
       }
       function onOk() { if (okBtn.disabled) return; cleanup(isPrompt ? input.value : true); }
-      function onCancel() { cleanup(isPrompt ? null : false); }
+      function onCancel() { cleanup(isPrompt || choices ? null : false); }
       function onBackdrop(e) { if (e.target === backdrop) onCancel(); }
       function onKey(e) { if (e.key === 'Enter') { e.preventDefault(); onOk(); } if (e.key === 'Escape') onCancel(); }
       input.addEventListener('input', syncOk);
@@ -2350,7 +2371,7 @@
     const map = {
       retraso: 'Llegué tarde', internet: 'Se cayó el internet', conexion: 'Me conecté tarde',
       room: 'Problema con el room', salud: 'Tema de salud', salida_temprano: 'Salió temprano',
-      falta: 'Falta justificada', otro: 'Otro',
+      falta: 'Falta justificada', extra: 'Extra', recuperacion: 'Recuperación', cambio_horario: 'Cambio de horario', otro: 'Otro',
     };
     return map[kind] || 'Otro';
   }
@@ -2361,7 +2382,7 @@
     const map = {
       retraso: 'Retraso', internet: 'Internet', conexion: 'Conexión',
       room: 'Room', salud: 'Salud', salida_temprano: 'Salida temp.',
-      falta: 'Falta just.', otro: 'Otro',
+      falta: 'Falta just.', extra: 'Extra', recuperacion: 'Recuperación', cambio_horario: 'Cambio horario', otro: 'Otro',
     };
     return map[kind] || 'Otro';
   }
@@ -2498,7 +2519,7 @@
     }
     el.attMyActions.innerHTML = actions;
     const btnReport = document.getElementById('btnAttReport');
-    if (btnReport) btnReport.addEventListener('click', attReportArrival);
+    if (btnReport) btnReport.addEventListener('click', function () { attReportArrival(); });
     const btnExit = document.getElementById('btnAttExit');
     if (btnExit) btnExit.addEventListener('click', function () { attRegisterExit(); });
 
@@ -2660,6 +2681,9 @@
       if (d.official_source === 'falta') nov.push('<span class="att-tag" style="color:var(--bad);">✗ Falta</span>');
       if (d.official_source === 'falta_justificada') nov.push('<span class="att-tag" style="color:var(--muted); border-color:var(--border); background:transparent;">Falta justificada</span>');
       (d.extra_shifts || []).forEach(function (x) { nov.push('<span class="att-tag xh-' + x.kind + '">' + (x.kind === 'recuperacion' ? 'Recuperó' : 'Hizo extra') + '</span>'); });
+      // Lo que la modelo dijo al entrar fuera de su horario (sin repetir la extra ya cumplida).
+      if (d.arrival_kind === 'cambio_horario') nov.push('<span class="att-tag" style="color:#c9a6ff; background:rgba(201,166,255,0.12); border:1px solid rgba(201,166,255,0.32);">Cambio de horario</span>');
+      else if (d.arrival_kind && !(d.extra_shifts || []).some(function (x) { return x.kind === d.arrival_kind; })) nov.push('<span class="att-tag xh-' + d.arrival_kind + '">' + (d.arrival_kind === 'recuperacion' ? 'Recuperación' : 'Extra') + '</span>');
       const problemas = nov.length ? nov.join(' ') : '<span class="muted">—</span>';
       // En una falta, el texto que escribió el admin al marcarla ES el
       // justificante (mismo campo del formulario); si no hay fila de
@@ -3047,6 +3071,7 @@
         + '<div class="meta-small">Reportó llegada a las <b>' + attHora(p.reported_at) + '</b>'
         + (p.scheduled_at ? ' · le tocaba ' + attHora(p.scheduled_at) : ' · sin hora asignada')
         + '</div>'
+        + (p.arrival_kind ? '<div class="meta-small" style="margin-top:6px;">Dice que viene por: <b>' + escapeHtml(attKindLabel(p.arrival_kind)) + '</b></div>' : '')
         + (p.note ? '<div class="meta-small" style="margin-top:6px;">Nota: ' + escapeHtml(p.note) + '</div>' : '')
         + '<div class="att-actions">'
         + '<button id="attVal-reportada-' + p.id + '" class="btn-primary">Sí llegó a esa hora</button>'
@@ -3130,12 +3155,23 @@
     await refreshAttendance();
   }
 
-  async function attReportArrival() {
+  async function attReportArrival(arrivalKind) {
     attClearBox(el.attMyError);
     const r = await fetch('/api/attendance/report', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(arrivalKind ? { arrival_kind: arrivalKind } : {}),
     });
     const data = await r.json().catch(function () { return {}; });
+    if (!r.ok && data.needs_arrival_kind && !arrivalKind) {
+      const choices = [
+        { value: 'extra', label: 'Una extra', hint: 'Vengo a hacer horas aparte de mi turno' },
+        { value: 'recuperacion', label: 'Una recuperación', hint: 'Vengo a reponer horas o un día que debo' },
+        { value: 'cambio_horario', label: 'Cambio de horario', hint: 'Hoy hago mi jornada completa, pero a otra hora' },
+      ];
+      if (data.can_be_late) choices.push({ value: 'tarde', label: 'Llegué tarde', hint: 'Es mi turno normal' });
+      const elegido = await uiModal('Tu turno es a las ' + attHoraDeReloj(data.scheduled_time) + ' y son las ' + attHoraDeReloj(data.now_time) + '\n¿Qué vienes a hacer?', { choices: choices });
+      if (!elegido) return;
+      return attReportArrival(elegido);
+    }
     if (!r.ok) return attShowBox(el.attMyError, data.error || 'No se pudo registrar tu llegada');
     await refreshAttendance();
   }

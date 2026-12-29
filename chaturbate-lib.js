@@ -953,7 +953,52 @@ function isAttendanceDemoSession(session) {
   return !!session && session.role === 'modelo' && session.username === ATTENDANCE_DEMO_USERNAME;
 }
 
+// ---- Llegada fuera del horario (pedido 2026-12-29) ----
+//
+// Si la modelo reporta su llegada a 1 h o más de su hora de entrada (y de la
+// hora de cualquier extra/recuperación que haya reclamado ese día), tiene que
+// decir qué está haciendo. Se guarda en cb_attendance_days.arrival_kind.
+const ARRIVAL_OFF_SCHEDULE_MINUTES = 60;
+const ARRIVAL_KINDS = { extra: 'Extra', recuperacion: 'Recuperación', cambio_horario: 'Cambio de horario' };
+
+// referencesMs: horas (ms) a las que podía estar llegando. Sin ninguna (modelo
+// sin horario) no hay contra qué comparar y no se pregunta nada.
+function isArrivalOffSchedule(nowMs, referencesMs) {
+  const refs = (referencesMs || []).filter((r) => r != null);
+  if (!refs.length) return false;
+  return refs.every((r) => Math.abs(nowMs - r) >= ARRIVAL_OFF_SCHEDULE_MINUTES * 60000);
+}
+
+// Hora a la que debía salir ese día. Con cambio de horario la jornada se corre
+// completa: cuenta desde que entró. En los demás casos es la salida de su turno.
+function expectedExitMs(day, entryTime, exitTime) {
+  const entry = normalizeClock(entryTime);
+  const exit = normalizeClock(exitTime);
+  if (!entry || !exit) return null;
+  if (day.arrival_kind === 'cambio_horario' && day.official_at) {
+    return Date.parse(day.official_at) + shiftDurationMinutes(entry, exit) * 60000;
+  }
+  return studioInstantAfter(day.work_date, exit, entry);
+}
+
+// Referencia de llegada cuando hay extra ese dia:
+// - Si llegó cuando la extra YA había terminado, no llegó a esa extra: se mide
+//   contra su horario normal (2026-12-29: pinky llegó 12:23 con extra de 08:00
+//   a 12:00 y turno a las 16:00, y le salían 263 min de retraso).
+// - Si la extra cubre la hora normal de entrada, la modelo ya estaba trabajando
+//   desde esa hora: la referencia es su horario normal (llegar antes no es temprano).
+// - Si no la cubre, la referencia es la hora de inicio de la extra.
+// Devuelve {scheduledMs, officialMs} ajustados.
+function applyExtraReference(normalMs, reportedMs, win) {
+  if (!win) return { scheduledMs: normalMs, officialMs: reportedMs };
+  if (normalMs != null && win.endMs != null && reportedMs >= win.endMs) return { scheduledMs: normalMs, officialMs: reportedMs };
+  const cubreNormal = normalMs != null && win.startMs <= normalMs && (win.endMs == null || win.endMs >= normalMs);
+  const referencia = cubreNormal ? normalMs : win.startMs;
+  return { scheduledMs: referencia, officialMs: Math.max(reportedMs, referencia) };
+}
+
 module.exports = {
+  ARRIVAL_KINDS, isArrivalOffSchedule, expectedExitMs, applyExtraReference,
   ATTENDANCE_DEMO_USERNAME, isAttendanceDemoSession,
   EARLY_EXIT_CHARGE_ENABLED,
   isStudioSunday, setSundayKindOverrides, sundayKindOverride, findBroadcastEarlyExit, resolveCorrectionEntryMs,

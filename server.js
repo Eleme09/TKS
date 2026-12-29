@@ -16,6 +16,7 @@ const {
   isNearChaturbateCashout, parseChaturbateTransactionsCsv,
   sumChaturbateCsvEarningsForPeriod,
   studioDateStr, studioTimeStr, studioScheduledMs, studioWallToMs, studioQuincenaRange, previousAttendancePeriod, pickWorkDate,
+  ARRIVAL_KINDS, isArrivalOffSchedule, expectedExitMs, applyExtraReference,
   EARLY_EXIT_CHARGE_ENABLED, isStudioSunday, setSundayKindOverrides, sundayKindOverride, resolveCorrectionEntryMs, findBroadcastEarlyExit, computeLateMinutes, sumLateMinutes, sumEarlyExitMinutes, computeEarlyExitMinutes, lateDebtHours, lateDebtCop, lateDebtCopCapped,
   ATTENDANCE_SHIFTS, normalizeClock, shiftById, shiftFromTimes, shiftLabel,
   SHIFT_NO_SHOW_LIMIT, isShiftClaimBlocked,
@@ -1641,7 +1642,7 @@ async function annotateSpecialShifts(days, period, eventsByUser, now) {
   }
   for (const d of days) {
     const k = d.username + '|' + d.work_date;
-    if (isStudioSunday(d.work_date)) d.special_day = kindByKey[k] || 'extra';
+    if (isStudioSunday(d.work_date)) d.special_day = kindByKey[k] || (d.arrival_kind === 'recuperacion' ? 'recuperacion' : 'extra');
     const done = doneByKey[k];
     if (!done) continue;
     d.extra_shifts = done.map((sh) => {
@@ -1708,7 +1709,8 @@ async function buildAttendancePayload(session) {
     if (!d.scheduled_at || !hers || !hers.exit_time) continue;
     const durationMin = shiftDurationMinutes(hers.entry_time, hers.exit_time);
     if (durationMin == null) continue;
-    const windowStart = Date.parse(d.scheduled_at);
+    // Con cambio de horario la jornada se mide desde que entró, no desde su turno.
+    const windowStart = Date.parse(d.arrival_kind === 'cambio_horario' && d.official_at ? d.official_at : d.scheduled_at);
     const windowEnd = Math.min(windowStart + durationMin * 60000, now);
     if (windowEnd <= windowStart) continue;
     const summary = computeBroadcastSummary(eventsByUser[d.username] || [], windowStart, windowEnd);
@@ -1992,7 +1994,11 @@ async function checkAutoExits() {
       if (!hers || !hers.exit_time) continue;
       const durationMin = shiftDurationMinutes(hers.entry_time, hers.exit_time);
       if (durationMin == null) continue;
-      const shiftEndMs = Date.parse(d.official_at) + durationMin * 60000;
+      let shiftEndMs = Date.parse(d.official_at) + durationMin * 60000;
+      // Vino a una extra/recuperación: puede seguir con su turno normal, así que
+      // no se cierra sola antes de la salida de ese turno.
+      const vinoAExtra = d.arrival_kind === 'extra' || d.arrival_kind === 'recuperacion';
+      if (vinoAExtra) shiftEndMs = Math.max(shiftEndMs, expectedExitMs(d, hers.entry_time, hers.exit_time) || 0);
 
       // Pedido 2026-10-20: si nunca tocó "Salir" pero dejó de transmitir y no
       // volvió en 3 h, la salida es la hora en que dejó de transmitir, y si
@@ -2000,9 +2006,14 @@ async function checkAutoExits() {
       // mismo flujo que una salida antes de tiempo marcada por ella). Domingo
       // no aplica: es día de extras.
       if (!isStudioSunday(d.work_date) && hers.entry_time) {
-        const scheduledExitMs = studioInstantAfter(d.work_date, normalizeClock(hers.exit_time), normalizeClock(hers.entry_time));
+        const scheduledExitMs = expectedExitMs(d, hers.entry_time, hers.exit_time);
         const det = findBroadcastEarlyExit(eventsByUser[d.username] || [], Date.parse(d.official_at), scheduledExitMs, now, BROADCAST_EARLY_EXIT_CONFIRM_MS);
         if (det.state === 'wait') continue;
+        if (det.state === 'early' && vinoAExtra) {
+          // Solo hizo la extra/recuperación: sale a la hora real, sin salida antes de tiempo.
+          await sbUpdateAttendanceDay(d.id, { exit_at: new Date(det.stopMs).toISOString(), exit_source: 'auto' });
+          continue;
+        }
         if (det.state === 'early') {
           const early = computeEarlyExitMinutes(det.stopMs, scheduledExitMs);
           if (early != null && early > 0) {
@@ -2070,18 +2081,6 @@ function claimedExtraWindow(shifts, username, workDate) {
   const startMs = studioScheduledMs(d, normalizeClock(sh.start_time));
   const endMs = sh.end_time ? studioInstantAfter(d, normalizeClock(sh.end_time), normalizeClock(sh.start_time)) : null;
   return startMs == null ? null : { startMs, endMs };
-}
-
-// Referencia de llegada cuando hay extra ese dia:
-// - Si la extra cubre la hora normal de entrada, la modelo ya estaba trabajando
-//   desde esa hora: la referencia es su horario normal (llegar antes no es temprano).
-// - Si no la cubre, la referencia es la hora de inicio de la extra.
-// Devuelve {scheduledMs, officialMs} ajustados.
-function applyExtraReference(normalMs, reportedMs, win) {
-  if (!win) return { scheduledMs: normalMs, officialMs: reportedMs };
-  const cubreNormal = normalMs != null && win.startMs <= normalMs && (win.endMs == null || win.endMs >= normalMs);
-  const referencia = cubreNormal ? normalMs : win.startMs;
-  return { scheduledMs: referencia, officialMs: Math.max(reportedMs, referencia) };
 }
 
 // Dias (id de jornada) ya avisados al admin porque no estaba transmitiendo a la hora de su extra.
@@ -4551,6 +4550,25 @@ async function handleRequest(req, res) {
       return sendJson(res, 400, { error: 'Ya reportaste tu llegada para este turno' });
     }
     const scheduledMs = mine ? studioScheduledMs(workDate, mine.entry_time) : null;
+    // Fuera de su horario (2026-12-29): tiene que decir si es extra,
+    // recuperación o cambio de horario. 'tarde' = solo llegó tarde a su turno.
+    let arrivalKind = null;
+    if (scheduledMs != null) {
+      const win = claimedExtraWindow(await sbListShifts(), session.username, workDate);
+      const refs = [scheduledMs, win ? win.startMs : null];
+      if (isArrivalOffSchedule(now, refs)) {
+        const puedeSerTarde = refs.some((r) => r != null && now > r);
+        const elegido = typeof body.arrival_kind === 'string' ? body.arrival_kind : '';
+        if (Object.prototype.hasOwnProperty.call(ARRIVAL_KINDS, elegido)) arrivalKind = elegido;
+        else if (!(elegido === 'tarde' && puedeSerTarde)) {
+          return sendJson(res, 400, {
+            error: 'Estás entrando fuera de tu horario. Recarga la página para indicar si es una extra, una recuperación o un cambio de horario.',
+            needs_arrival_kind: true, can_be_late: puedeSerTarde,
+            scheduled_time: studioTimeStr(scheduledMs), now_time: studioTimeStr(now),
+          });
+        }
+      }
+    }
     const row = await sbInsertAttendanceDay({
       username: session.username,
       work_date: workDate,
@@ -4558,10 +4576,19 @@ async function handleRequest(req, res) {
       reported_at: new Date(now).toISOString(),
       status: 'pendiente',
       note: note || null,
+      arrival_kind: arrivalKind,
     });
     if (!row) return sendJson(res, 500, { error: 'No se pudo registrar tu llegada' });
-    await sbLogAudit(session, 'attendance_report', session.username, { work_date: workDate });
-    sendPushToRole(['administrador', 'ceo'], session.username + ' reportó su llegada — falta validarla.', { tag: 'placer-asistencia-pendiente' }).catch(() => {});
+    await sbLogAudit(session, 'attendance_report', session.username, { work_date: workDate, arrival_kind: arrivalKind });
+    // Queda como justificante: si ese día sale con retraso, se aprueba o se
+    // rechaza con el mismo flujo de siempre (20 min sin respuesta = aprobado).
+    if (arrivalKind) {
+      await sbInsertAttendanceJustification({
+        username: session.username, work_date: workDate, kind: arrivalKind,
+        body: ARRIVAL_KINDS[arrivalKind] + ': entró a las ' + studioTimeStr(now) + ' (su turno es a las ' + studioTimeStr(scheduledMs) + ')',
+      });
+    }
+    sendPushToRole(['administrador', 'ceo'], session.username + ' reportó su llegada' + (arrivalKind ? ' (' + ARRIVAL_KINDS[arrivalKind].toLowerCase() + ')' : '') + ' — falta validarla.', { tag: 'placer-asistencia-pendiente' }).catch(() => {});
     return sendJson(res, 200, { ok: true, day: row });
   }
 
@@ -4663,8 +4690,9 @@ async function handleRequest(req, res) {
     let exitSource = null;
     let earlyMinutes = null;
     let reason = '';
-    if (hers && hers.exit_time && hers.entry_time && !isStudioSunday(open.work_date)) {
-      const scheduledExitMs = studioInstantAfter(open.work_date, normalizeClock(hers.exit_time), normalizeClock(hers.entry_time));
+    if (hers && hers.exit_time && hers.entry_time && !isStudioSunday(open.work_date)
+      && open.arrival_kind !== 'extra' && open.arrival_kind !== 'recuperacion') {
+      const scheduledExitMs = expectedExitMs(open, hers.entry_time, hers.exit_time);
       const early = computeEarlyExitMinutes(now, scheduledExitMs);
       if (early != null && early > 0) {
         // Pedido 2026-10-20: el motivo ya NO es obligatorio — si sale sin

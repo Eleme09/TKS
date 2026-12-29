@@ -342,6 +342,7 @@ create table if not exists public.cb_attendance_days (
   early_exit_reject_reason text,                       -- motivo del rechazo de la excusa de salida antes de tiempo
   exit_at         timestamptz,                         -- la anota ella, no se valida
   note            text,
+  arrival_kind    text check (arrival_kind in ('extra','recuperacion','cambio_horario')), -- lo que dijo al entrar fuera de su horario
   created_at      timestamptz not null default now(),
   unique (username, work_date)
 );

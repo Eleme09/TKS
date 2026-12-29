@@ -1003,3 +1003,32 @@ describe('tipo de domingo elegido en Configuración (cb_sunday_kind)', () => {
     assert.equal(lib.isStudioSunday('2026-12-21'), false);
   });
 });
+
+describe('llegada fuera del horario (arrival_kind)', () => {
+  const at = (hhmm) => lib.studioScheduledMs('2026-12-26', hhmm);
+  const extra = { startMs: at('08:00'), endMs: at('12:00') };
+  test('solo pregunta si está a 1 h o más de su turno Y de su extra', () => {
+    assert.equal(lib.isArrivalOffSchedule(at('12:23'), [at('16:00'), at('08:00')]), true);
+    assert.equal(lib.isArrivalOffSchedule(at('07:52'), [at('16:00'), at('08:00')]), false);
+    assert.equal(lib.isArrivalOffSchedule(at('16:59'), [at('16:00'), null]), false);
+    assert.equal(lib.isArrivalOffSchedule(at('17:00'), [at('16:00'), null]), true);
+    assert.equal(lib.isArrivalOffSchedule(at('12:00'), [null, null]), false);
+  });
+  test('llegar cuando la extra ya terminó se mide contra el turno normal (caso pinky)', () => {
+    const r = lib.applyExtraReference(at('16:00'), at('12:23'), extra);
+    assert.equal(r.scheduledMs, at('16:00'));
+    assert.equal(lib.computeLateMinutes(r.officialMs, r.scheduledMs), -217);
+  });
+  test('llegar dentro de la extra se sigue midiendo contra la extra', () => {
+    const tarde = lib.applyExtraReference(at('16:00'), at('08:30'), extra);
+    assert.equal(lib.computeLateMinutes(tarde.officialMs, tarde.scheduledMs), 30);
+    const antes = lib.applyExtraReference(at('16:00'), at('07:52'), extra);
+    assert.equal(antes.officialMs, at('08:00'));
+  });
+  test('cambio de horario corre la salida; lo demás sale a la hora de su turno', () => {
+    const day = { work_date: '2026-12-26', official_at: new Date(at('12:23')).toISOString() };
+    assert.equal(lib.expectedExitMs({ ...day, arrival_kind: 'cambio_horario' }, '16:00:00', '00:00:00'), at('20:23'));
+    assert.equal(lib.expectedExitMs(day, '16:00:00', '00:00:00'), at('16:00') + 8 * 3600000);
+    assert.equal(lib.expectedExitMs(day, '16:00:00', null), null);
+  });
+});

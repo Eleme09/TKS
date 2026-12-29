@@ -335,6 +335,7 @@ repo file and the DB row are meant to stay in sync, not one abandoned.
 - Correcciones destructivas (`day/reset`, `day/no-show`, `justification/delete`): siempre con `sbLogAudit`. No quitarlo.
 - `/api/attendance/settings`: solo `administrador`, no `ceo`.
 - Admin y CEO pueden editar el texto de un justificante; solo administrador lo borra.
+- Llegada fuera del horario (2026-12-29): si reporta a 1 h o más de su turno Y de la extra que reclamó, tiene que elegir extra / recuperación / cambio de horario (o "Llegué tarde" si aplica). Queda en `cb_attendance_days.arrival_kind` y como justificante (mismo flujo: rechazar = falta, 20 min sin respuesta = aprobado). `cambio_horario` corre la salida esperada (entrada + duración del turno, `expectedExitMs`); extra/recuperación no generan salida temprana. Si llega cuando la extra ya terminó, se mide contra su turno normal (`applyExtraReference`), no contra la extra.
 - Auto-validación a los 15 min: usa la rama "Sí llegó a esa hora"; trazada en `cb_audit_log`.
 - Hojas: un solo selector de modelo por vista, nunca "Todas". Modelos, Extras y Cuentas sí muestran todas (son dashboards).
 

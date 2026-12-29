@@ -513,7 +513,7 @@
   }
 
   function kindShort(kind) {
-    var map = { retraso: 'Retraso', internet: 'Internet', conexion: 'Conexión', room: 'Room', salud: 'Salud', salida_temprano: 'Salida temp.', falta: 'Falta just.', otro: 'Otro' };
+    var map = { retraso: 'Retraso', internet: 'Internet', conexion: 'Conexión', room: 'Room', salud: 'Salud', salida_temprano: 'Salida temp.', falta: 'Falta just.', extra: 'Extra', recuperacion: 'Recuperación', cambio_horario: 'Cambio horario', otro: 'Otro' };
     return map[kind] || 'Otro';
   }
 
@@ -579,6 +579,9 @@
       if (d.official_source === 'falta') nov.push('<span class="tag" style="color:var(--bad);">✗ Falta</span>');
       if (d.official_source === 'falta_justificada') nov.push('<span class="tag" style="color:var(--muted); border-color:var(--border); background:transparent;">Falta justificada</span>');
       (d.extra_shifts || []).forEach(function (x) { nov.push('<span class="tag xh-' + x.kind + '">' + (x.kind === 'recuperacion' ? 'Recuperó' : 'Hizo extra') + '</span>'); });
+      // Lo que la modelo dijo al entrar fuera de su horario (sin repetir la extra ya cumplida).
+      if (d.arrival_kind === 'cambio_horario') nov.push('<span class="tag" style="color:#c9a6ff; background:rgba(201,166,255,0.12); border:1px solid rgba(201,166,255,0.32);">Cambio de horario</span>');
+      else if (d.arrival_kind && !(d.extra_shifts || []).some(function (x) { return x.kind === d.arrival_kind; })) nov.push('<span class="tag xh-' + d.arrival_kind + '">' + (d.arrival_kind === 'recuperacion' ? 'Recuperación' : 'Extra') + '</span>');
       var problemas = nov.length ? nov.join(' ') : '<span class="muted">—</span>';
       // En una falta, el texto que escribió el admin al marcarla ES el
       // justificante (mismo campo del formulario); si no hay fila de
