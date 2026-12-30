@@ -955,10 +955,12 @@ function isAttendanceDemoSession(session) {
 
 // ---- Llegada fuera del horario (pedido 2026-12-29) ----
 //
-// Si la modelo reporta su llegada a 1 h o más de su hora de entrada (y de la
-// hora de cualquier extra/recuperación que haya reclamado ese día), tiene que
-// decir qué está haciendo. Se guarda en cb_attendance_days.arrival_kind.
-const ARRIVAL_OFF_SCHEDULE_MINUTES = 60;
+// Solo se le pregunta qué está haciendo si llega 3 h o más DESPUÉS de su hora
+// de entrada (menos de eso es llegada tarde, sin opciones: 2026-12-30) o 1 h o
+// más ANTES. Aplica igual contra la hora de la extra/recuperación que haya
+// reclamado ese día. Se guarda en cb_attendance_days.arrival_kind.
+const ARRIVAL_ASK_LATE_MINUTES = 180;
+const ARRIVAL_ASK_EARLY_MINUTES = 60;
 const ARRIVAL_KINDS = { extra: 'Extra', recuperacion: 'Recuperación', cambio_horario: 'Cambio de horario' };
 
 // referencesMs: horas (ms) a las que podía estar llegando. Sin ninguna (modelo
@@ -966,7 +968,8 @@ const ARRIVAL_KINDS = { extra: 'Extra', recuperacion: 'Recuperación', cambio_ho
 function isArrivalOffSchedule(nowMs, referencesMs) {
   const refs = (referencesMs || []).filter((r) => r != null);
   if (!refs.length) return false;
-  return refs.every((r) => Math.abs(nowMs - r) >= ARRIVAL_OFF_SCHEDULE_MINUTES * 60000);
+  return refs.every((r) => nowMs - r >= ARRIVAL_ASK_LATE_MINUTES * 60000
+    || r - nowMs >= ARRIVAL_ASK_EARLY_MINUTES * 60000);
 }
 
 // Hora a la que debía salir ese día. Con cambio de horario la jornada se corre
@@ -985,6 +988,9 @@ function expectedExitMs(day, entryTime, exitTime) {
 // - Si llegó cuando la extra YA había terminado, no llegó a esa extra: se mide
 //   contra su horario normal (2026-12-29: pinky llegó 12:23 con extra de 08:00
 //   a 12:00 y turno a las 16:00, y le salían 263 min de retraso).
+// - Si la extra empieza más tarde que su turno y llegó 1 h o más antes de la
+//   extra, venía a su turno normal (2026-12-30: 8:31 con turno 7:30 y
+//   recuperación a las 16:00 quedaba como entrada a las 16:00 sin retraso).
 // - Si la extra cubre la hora normal de entrada, la modelo ya estaba trabajando
 //   desde esa hora: la referencia es su horario normal (llegar antes no es temprano).
 // - Si no la cubre, la referencia es la hora de inicio de la extra.
@@ -992,6 +998,9 @@ function expectedExitMs(day, entryTime, exitTime) {
 function applyExtraReference(normalMs, reportedMs, win) {
   if (!win) return { scheduledMs: normalMs, officialMs: reportedMs };
   if (normalMs != null && win.endMs != null && reportedMs >= win.endMs) return { scheduledMs: normalMs, officialMs: reportedMs };
+  if (normalMs != null && win.startMs > normalMs && win.startMs - reportedMs >= ARRIVAL_ASK_EARLY_MINUTES * 60000) {
+    return { scheduledMs: normalMs, officialMs: reportedMs };
+  }
   const cubreNormal = normalMs != null && win.startMs <= normalMs && (win.endMs == null || win.endMs >= normalMs);
   const referencia = cubreNormal ? normalMs : win.startMs;
   return { scheduledMs: referencia, officialMs: Math.max(reportedMs, referencia) };

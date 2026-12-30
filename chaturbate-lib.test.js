@@ -1007,11 +1007,14 @@ describe('tipo de domingo elegido en Configuración (cb_sunday_kind)', () => {
 describe('llegada fuera del horario (arrival_kind)', () => {
   const at = (hhmm) => lib.studioScheduledMs('2026-12-26', hhmm);
   const extra = { startMs: at('08:00'), endMs: at('12:00') };
-  test('solo pregunta si está a 1 h o más de su turno Y de su extra', () => {
+  test('pregunta desde 3 h tarde o 1 h antes, de su turno Y de su extra', () => {
     assert.equal(lib.isArrivalOffSchedule(at('12:23'), [at('16:00'), at('08:00')]), true);
     assert.equal(lib.isArrivalOffSchedule(at('07:52'), [at('16:00'), at('08:00')]), false);
-    assert.equal(lib.isArrivalOffSchedule(at('16:59'), [at('16:00'), null]), false);
-    assert.equal(lib.isArrivalOffSchedule(at('17:00'), [at('16:00'), null]), true);
+    assert.equal(lib.isArrivalOffSchedule(at('08:46'), [at('07:30'), null]), false);
+    assert.equal(lib.isArrivalOffSchedule(at('18:59'), [at('16:00'), null]), false);
+    assert.equal(lib.isArrivalOffSchedule(at('19:00'), [at('16:00'), null]), true);
+    assert.equal(lib.isArrivalOffSchedule(at('15:01'), [at('16:00'), null]), false);
+    assert.equal(lib.isArrivalOffSchedule(at('15:00'), [at('16:00'), null]), true);
     assert.equal(lib.isArrivalOffSchedule(at('12:00'), [null, null]), false);
   });
   test('llegar cuando la extra ya terminó se mide contra el turno normal (caso pinky)', () => {
@@ -1024,6 +1027,14 @@ describe('llegada fuera del horario (arrival_kind)', () => {
     assert.equal(lib.computeLateMinutes(tarde.officialMs, tarde.scheduledMs), 30);
     const antes = lib.applyExtraReference(at('16:00'), at('07:52'), extra);
     assert.equal(antes.officialMs, at('08:00'));
+  });
+  test('extra más tarde que el turno: llegar mucho antes de ella es su turno normal', () => {
+    const recup = { startMs: at('16:00'), endMs: at('20:00') };
+    const r = lib.applyExtraReference(at('07:30'), at('08:31'), recup);
+    assert.equal(lib.computeLateMinutes(r.officialMs, r.scheduledMs), 61);
+    const soloExtra = lib.applyExtraReference(at('07:30'), at('15:50'), recup);
+    assert.equal(soloExtra.scheduledMs, at('16:00'));
+    assert.equal(soloExtra.officialMs, at('16:00'));
   });
   test('cambio de horario corre la salida; lo demás sale a la hora de su turno', () => {
     const day = { work_date: '2026-12-26', official_at: new Date(at('12:23')).toISOString() };
